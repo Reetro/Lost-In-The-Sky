@@ -19,7 +19,7 @@ import org.jetbrains.annotations.Nullable;
  * It only stays open while the brain is still on a physics object and the player is in reach.
  */
 public class ShipBrainMenu extends AbstractContainerMenu {
-    public static final int DATA_COUNT = 5;
+    public static final int DATA_COUNT = 7;
     private static final double MAX_REACH_SQR = 8.0 * 8.0;
 
     @Nullable
@@ -63,6 +63,14 @@ public class ShipBrainMenu extends AbstractContainerMenu {
 
     public boolean locked() {
         return data.get(4) != 0;
+    }
+
+    public boolean canTurn() {
+        return data.get(5) != 0;
+    }
+
+    public boolean noWay() {
+        return data.get(6) != 0;
     }
 
     public BlockPos pos() {

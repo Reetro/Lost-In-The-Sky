@@ -13,12 +13,16 @@
   "gui.lost_in_the_sky.ship_brain.mode.stay": "Holding position",
   "message.lost_in_the_sky.ship_brain.not_on_ship": "The Ship Brain must be on a physics object (assemble the ship first)",
   "itemGroup.lost_in_the_sky": "Lost in the Sky",
-  "gui.lost_in_the_sky.ship_brain.linked": "Thrusters linked: %s (link with a wrench)",
+  "gui.lost_in_the_sky.ship_brain.linked": "Linked blocks: %s (use a wrench)",
   "gui.lost_in_the_sky.ship_brain.locked": "Physics locked: holding still",
-  "message.lost_in_the_sky.ship_brain.link_start": "Linking: wrench-click highlighted blocks to link them (%s found). Wrench-click the brain to finish.",
-  "message.lost_in_the_sky.ship_brain.link_none": "Nothing on this ship can move it yet (%s found). Power a propeller and try again.",
+  "message.lost_in_the_sky.ship_brain.link_start": "Linking: crouch + right-click highlighted blocks (%s found). Right-click the brain to finish.",
+  "message.lost_in_the_sky.ship_brain.link_none": "Nothing on this ship can move it (%s found). Add propellers, burners or steam vents.",
   "message.lost_in_the_sky.ship_brain.link_stop": "Stopped linking",
   "message.lost_in_the_sky.ship_brain.linked": "Linked (%s total)",
   "message.lost_in_the_sky.ship_brain.unlinked": "Unlinked (%s left)",
-  "message.lost_in_the_sky.ship_brain.full": "This brain can't link more blocks (%s max)"
+  "message.lost_in_the_sky.ship_brain.full": "This brain can't link more blocks (%s max)",
+  "gui.lost_in_the_sky.ship_brain.cant_turn": "Can't turn: link engines both sides",
+  "gui.lost_in_the_sky.ship_brain.no_way": "No clear path: as close as I can",
+  "commands.lost_in_the_sky.shippath.on": "Showing ship paths",
+  "commands.lost_in_the_sky.shippath.off": "Hiding ship paths"
 }

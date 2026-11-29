@@ -1,12 +1,15 @@
 package com.reetro.lostinthesky.ship;
 
+import dev.eriksonn.aeronautics.content.blocks.propeller.small.BasePropellerBlockEntity;
 import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.api.block.BlockEntitySubLevelActor;
 import dev.ryanhcode.sable.api.physics.handle.RigidBodyHandle;
 import dev.ryanhcode.sable.api.physics.mass.MassData;
+import dev.ryanhcode.sable.companion.math.BoundingBox3ic;
 import dev.ryanhcode.sable.physics.config.dimension_physics.DimensionPhysicsData;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import dev.ryanhcode.sable.sublevel.SubLevel;
+import dev.ryanhcode.sable.sublevel.plot.PlotChunkHolder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
@@ -30,7 +33,6 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
-import org.joml.Matrix3dc;
 import org.joml.Quaterniondc;
 import org.joml.Vector3d;
 import org.joml.Vector3dc;
@@ -48,14 +50,11 @@ import java.util.WeakHashMap;
  * throttle, so the ship can do no more than its thrusters allow, and falls if they can't hold it up.
  *
  * <p>Each game tick ({@link #serverTick}) it works out a goal (follow a player / stay put), finds its linked
- * thrusters and checks the Physics Staff lock. Each physics step ({@link #sable$physicsTick}) it decides what
- * acceleration and turning the ship needs (reach the goal, beat gravity, stay level, face the way it's going if
- * its thrusters mostly push one way) and asks {@link ThrustAllocator} for the throttles that come closest, using
- * each thruster's measured full-power force and where it sits relative to the centre of mass. So it works out on
- * its own how to turn with whatever layout it was given (differential thrust, side thrusters, ...).
+ * thrusters and checks the Physics Staff lock. Each physics step ({@link #sable$physicsTick})
+ * it hands each thruster's measured full-power force and torque to {@link FlightController}, which picks the throttles.
  *
  * <p>Off: the brain lets go, thrusters run as if it weren't there. Locked with the Physics Staff, or off a ship:
- * linked thrusters idle.
+ * linked thrusters idle (burners and vents hold their last setting).
  */
 public class ShipBrainBlockEntity extends BlockEntity implements BlockEntitySubLevelActor, MenuProvider {
     public enum Mode {
@@ -71,6 +70,10 @@ public class ShipBrainBlockEntity extends BlockEntity implements BlockEntitySubL
     public static final int DISTANCE_STEP = 4;
     public static final int DEFAULT_DISTANCE = 16;
     public static final int MAX_LINKS = 64;
+    /** How close, horizontally, counts as staying at the spot. */
+    private static final double STAY_RANGE = 3.0;
+    /** How often to look again where other ships are. */
+    private static final int GRID_TICKS = 20;
 
     // Menu button ids (see ShipBrainMenu#clickMenuButton).
     public static final int BUTTON_OFF = 0;
@@ -81,32 +84,6 @@ public class ShipBrainBlockEntity extends BlockEntity implements BlockEntitySubL
 
     /** Brains loaded on the client, for drawing link lines. */
     public static final Set<ShipBrainBlockEntity> CLIENT_BRAINS = Collections.newSetFromMap(new WeakHashMap<>());
-
-    // Flight controller tuning.
-    /** Blocks per second. */
-    private static final double MAX_SPEED = 12.0;
-    /** Desired speed per block of distance to the goal (1/s). */
-    private static final double POSITION_GAIN = 0.8;
-    /** Closer than this to the goal counts as there. */
-    private static final double DEAD_ZONE = 0.5;
-    /** Acceleration asked for per block/s of velocity error (1/s). */
-    private static final double VELOCITY_GAIN = 1.5;
-    /** Most acceleration asked for, blocks/s^2 (on top of holding against gravity). */
-    private static final double MAX_ACCEL = 8.0;
-    /** Turn rate (rad/s) per radian of tilt when levelling. */
-    private static final double LEVEL_GAIN = 2.0;
-    /** Turn rate (rad/s) per radian of heading error. */
-    private static final double YAW_GAIN = 1.0;
-    private static final double MAX_YAW_RATE = 0.6;
-    /** Angular acceleration asked for per rad/s of spin error (1/s). */
-    private static final double ANGULAR_GAIN = 3.0;
-    private static final double MAX_ANGULAR_ACCEL = 2.0;
-    /** Only turn to face the goal when it's farther than this horizontally. */
-    private static final double FACE_DISTANCE = 4.0;
-    /** Thrusters push "mostly one way" (so the ship should face its goal) above this share of their sideways force. */
-    private static final double FORWARD_BIAS = 0.3;
-    /** Holding altitude matters more than the rest. */
-    private static final double VERTICAL_WEIGHT = 2.0;
 
     private Mode mode = Mode.OFF;
     private int followDistance = DEFAULT_DISTANCE;
@@ -123,7 +100,22 @@ public class ShipBrainBlockEntity extends BlockEntity implements BlockEntitySubL
     private volatile Object[] thrusters = new Object[0];
     private volatile boolean locked;
     private volatile boolean released = true;
-    private double[] throttles = new double[0];
+    private final AltitudeController altitude = new AltitudeController();
+    private final PathFollower pilot = new PathFollower();
+    /** Where to head next, or null to stay put. */
+    @Nullable
+    private volatile PathFollower.Orders orders;
+    private volatile Vector3dc shipVelocity = new Vector3d();
+    @Nullable
+    private LevelGrid grid;
+    private int gridCell;
+    private long gridTime;
+    /** 0..1 for the linked burners and vents, or -1 until the first physics step has worked it out. */
+    private volatile double gasThrottle = -1.0;
+    private final SignalStepper stepper = new SignalStepper();
+    /** Redstone signal the brain gives out, 0-15. */
+    private int signal;
+    private final FlightController controller = new FlightController();
 
     /** Synced to an open menu. */
     private final ContainerData data = new ContainerData() {
@@ -135,6 +127,8 @@ public class ShipBrainBlockEntity extends BlockEntity implements BlockEntitySubL
                 case 2 -> isOnShip() ? 1 : 0;
                 case 3 -> links.size();
                 case 4 -> locked ? 1 : 0;
+                case 5 -> controller.canTurn() ? 1 : 0;
+                case 6 -> mode != Mode.OFF && pilot.noWay() ? 1 : 0;
                 default -> 0;
             };
         }
@@ -187,6 +181,13 @@ public class ShipBrainBlockEntity extends BlockEntity implements BlockEntitySubL
                 candidates.add(be.getBlockPos().immutable());
             }
         }
+        for (PlotChunkHolder holder : subLevel.getPlot().getLoadedChunks()) {
+            for (BlockEntity be : holder.getChunk().getBlockEntities().values()) {
+                if (!be.isRemoved() && BalloonLift.isGasSource(be) && !candidates.contains(be.getBlockPos())) {
+                    candidates.add(be.getBlockPos().immutable());
+                }
+            }
+        }
         return candidates;
     }
 
@@ -202,6 +203,7 @@ public class ShipBrainBlockEntity extends BlockEntity implements BlockEntitySubL
             linked = false;
             if (level != null && level.getBlockEntity(pos) instanceof BlockEntity be) {
                 ThrustControl.clearThrottle(be);
+                BrainSignal.release(be);
             }
         } else if (next.size() < MAX_LINKS) {
             next.add(pos.immutable());
@@ -251,6 +253,7 @@ public class ShipBrainBlockEntity extends BlockEntity implements BlockEntitySubL
             }
         }
         goal = null;
+        stopNavigating();
         setChanged();
     }
 
@@ -266,20 +269,25 @@ public class ShipBrainBlockEntity extends BlockEntity implements BlockEntitySubL
         Object[] found = new Object[currentLinks.size()];
         for (int i = 0; i < found.length; i++) {
             BlockEntity be = level.getBlockEntity(currentLinks.get(i));
-            found[i] = be instanceof BlockEntitySubLevelActor && be != this ? be : null;
+            found[i] = be != this && (be instanceof BlockEntitySubLevelActor || BalloonLift.isGasSource(be)) ? be : null;
         }
         thrusters = found;
         locked = subLevel != null && PhysicsLock.isLocked(level, subLevel);
 
         if (mode == Mode.OFF) {
             goal = null;
+            controller.reset();
+            stopNavigating();
             releaseThrottles(found);
+            stopSignal();
             return;
         }
         released = false;
         if (subLevel == null) {
             goal = null;
+            stopNavigating();
             idleThrottles(found);
+            stopSignal();
             return;
         }
         goal = switch (mode) {
@@ -287,33 +295,118 @@ public class ShipBrainBlockEntity extends BlockEntity implements BlockEntitySubL
             case STAY -> stayPos;
             case FOLLOW -> followGoal(level, subLevel);
         };
+        orders = locked || goal == null ? null : navigate(level, subLevel);
+        updateSignal(level);
+        if (orders != null && goal != null) {
+            Player followed = mode == Mode.FOLLOW && followPlayer != null ? level.getPlayerByUUID(followPlayer) : null;
+            Vector3d end = followed == null ? new Vector3d(goal)
+                    : new Vector3d(followed.getX(), followed.getY() + followed.getBbHeight() * 0.5, followed.getZ());
+            ShipPathDebug.send(level, worldPosition, pilot, end);
+        }
+    }
+
+    /** Plans the way round obstacles for the middle of the ship, and says where to head next. */
+    @Nullable
+    private PathFollower.Orders navigate(ServerLevel level, SubLevel subLevel) {
+        Vector3dc target = goal;
+        if (target == null || thrusters.length == 0) {
+            return null;
+        }
+        BoundingBox3ic bounds = subLevel.getPlot().getBoundingBox();
+        double sizeX = bounds.maxX() - bounds.minX() + 1.0;
+        double sizeY = bounds.maxY() - bounds.minY() + 1.0;
+        double sizeZ = bounds.maxZ() - bounds.minZ() + 1.0;
+        double radius = Math.hypot(sizeX, sizeZ) * 0.5;
+        Vector3d middle = shipMiddle(subLevel);
+        // The goal is for the brain's height; the path is for the middle of the ship.
+        Vector3d middleGoal = new Vector3d(target);
+        middleGoal.y += middle.y - worldCenter(subLevel, new Vector3d()).y;
+        int cell = PathSearch.cellSize(radius, sizeY * 0.5);
+        if (grid == null || gridCell != cell || level.getGameTime() - gridTime >= GRID_TICKS) {
+            grid = new LevelGrid(level, subLevel, middle, cell);
+            gridCell = cell;
+            gridTime = level.getGameTime();
+        }
+        double range = mode == Mode.FOLLOW ? followDistance : STAY_RANGE;
+        return pilot.update(grid, middle, new Vector3d(shipVelocity), middleGoal, range, radius, sizeY * 0.5);
+    }
+
+    private static Vector3d shipMiddle(SubLevel subLevel) {
+        BoundingBox3ic bounds = subLevel.getPlot().getBoundingBox();
+        return subLevel.logicalPose().transformPosition(new Vector3d((bounds.minX() + bounds.maxX() + 1) * 0.5,
+                (bounds.minY() + bounds.maxY() + 1) * 0.5, (bounds.minZ() + bounds.maxZ() + 1) * 0.5));
+    }
+
+    /** Drops the current path; it looks for a new one when it's next under way. */
+    private void stopNavigating() {
+        orders = null;
+        grid = null;
+        pilot.reset();
+    }
+
+    /** Sends the burners and vents their redstone signal. A locked ship keeps the one it has. */
+    private void updateSignal(ServerLevel level) {
+        boolean anyGas = false;
+        for (Object thruster : thrusters) {
+            anyGas |= BalloonLift.isGasSource(thruster);
+        }
+        if (!anyGas) {
+            stopSignal();
+            return;
+        }
+        if (!locked && gasThrottle >= 0.0 && level.getGameTime() % SignalStepper.INTERVAL == 0) {
+            int from = signal;
+            if (from == 0) {
+                // Taking over: start from what they already have, so the ship doesn't lurch.
+                for (Object thruster : thrusters) {
+                    from = Math.max(from, BalloonLift.currentSignal(thruster));
+                }
+            }
+            setSignal(stepper.next(from, gasThrottle));
+        }
+        // Also when unchanged: a burner may have just loaded, or been linked.
+        for (Object thruster : thrusters) {
+            if (signal > 0 && BalloonLift.isGasSource(thruster)) {
+                BrainSignal.send((BlockEntity) thruster, signal);
+            }
+        }
+    }
+
+    private void setSignal(int next) {
+        if (signal != next && level != null) {
+            signal = next;
+            level.updateNeighborsAt(worldPosition, getBlockState().getBlock());
+            setChanged();
+        }
+    }
+
+    /** The brain stops giving out redstone; burners and vents go back to whatever else powers them. */
+    void stopSignal() {
+        gasThrottle = -1.0;
+        altitude.reset();
+        setSignal(0);
+        for (Object thruster : thrusters) {
+            if (BalloonLift.isGasSource(thruster)) {
+                BrainSignal.release((BlockEntity) thruster);
+            }
+        }
+    }
+
+    public int signal() {
+        return signal;
     }
 
     /**
-     * A point {@link #followDistance} blocks from the player horizontally, on the ship's side of them, and
-     * half that above their feet (at least 4). Null (hover) if the player is gone or riding this ship.
+     * Over the player's head, half the follow distance up (at least 4); the ship stops {@link #followDistance} short of
+     * it. Null (idle, holding height) if the player is gone or riding this ship.
      */
     @Nullable
     private Vector3dc followGoal(ServerLevel level, SubLevel subLevel) {
-        if (followPlayer == null) {
+        Player player = followPlayer == null ? null : level.getPlayerByUUID(followPlayer);
+        if (player == null || player.isSpectator() || Sable.HELPER.getTrackingOrVehicleSubLevel(player) == subLevel) {
             return null;
         }
-        Player player = level.getPlayerByUUID(followPlayer);
-        if (player == null || player.isSpectator() || Sable.HELPER.getContaining(player) == subLevel) {
-            return null;
-        }
-        Vector3d ship = worldCenter(subLevel, new Vector3d());
-        double dx = ship.x - player.getX();
-        double dz = ship.z - player.getZ();
-        double horizontal = Math.sqrt(dx * dx + dz * dz);
-        if (horizontal < 1.0E-3) {
-            dx = 1.0;
-            dz = 0.0;
-            horizontal = 1.0;
-        }
-        double scale = followDistance / horizontal;
-        double height = Math.max(4.0, followDistance * 0.5);
-        return new Vector3d(player.getX() + dx * scale, player.getY() + height, player.getZ() + dz * scale);
+        return new Vector3d(player.getX(), player.getY() + Math.max(4.0, followDistance * 0.5), player.getZ());
     }
 
     private void releaseThrottles(Object[] actors) {
@@ -327,9 +420,10 @@ public class ShipBrainBlockEntity extends BlockEntity implements BlockEntitySubL
         }
     }
 
+    /** Burners and vents keep their last setting: emptying the balloon would drop the ship once it's unlocked. */
     private static void idleThrottles(Object[] actors) {
         for (Object actor : actors) {
-            if (actor != null) {
+            if (actor != null && !BalloonLift.isGasSource(actor)) {
                 ThrustControl.setThrottle(actor, 0.0);
             }
         }
@@ -344,109 +438,56 @@ public class ShipBrainBlockEntity extends BlockEntity implements BlockEntitySubL
             return;
         }
         if (locked || handle == null || !handle.isValid() || dt <= 0.0) {
+            controller.reset();
             idleThrottles(actors);
             return;
         }
         MassData mass = subLevel.getMassTracker();
         if (mass == null || mass.isInvalid() || mass.getMass() <= 0.0) {
+            controller.reset();
             idleThrottles(actors);
             return;
         }
         long gameTime = subLevel.getLevel().getGameTime();
         Quaterniondc orientation = subLevel.logicalPose().orientation();
         Vector3dc centerOfMass = mass.getCenterOfMass();
-        double inverseMass = 1.0 / mass.getMass();
-        Matrix3dc inverseInertia = mass.getInverseInertiaTensor();
-        Matrix3dc inertia = mass.getInertiaTensor();
-        // Radius of gyration: turns angular acceleration into a comparable linear one.
-        double radius = Math.max(1.0, Math.sqrt((inertia.m00() + inertia.m11() + inertia.m22()) * inverseMass * 0.5));
-
-        // What each thruster does at full power, in the ship's own frame.
         int n = actors.length;
-        double[][] columns = new double[n][ThrustAllocator.ROWS];
-        Vector3d sideways = new Vector3d();
-        double sidewaysTotal = 0.0;
-        double normTotal = 0.0;
-        Vector3d torque = new Vector3d();
-        Vector3d angular = new Vector3d();
+        Vector3d[] forces = new Vector3d[n];
+        Vector3d[] torques = new Vector3d[n];
+        Vector3d[] offsets = new Vector3d[n];
+        boolean[] reversible = new boolean[n];
         for (int i = 0; i < n; i++) {
             ThrustControl.Sample sample = actors[i] == null ? null : ThrustControl.freshSample(actors[i], gameTime);
-            if (sample == null) {
-                continue;
+            forces[i] = new Vector3d();
+            torques[i] = new Vector3d();
+            offsets[i] = new Vector3d();
+            // Aeronautics propellers have a reverse setting, so they can push either way.
+            reversible[i] = actors[i] instanceof BasePropellerBlockEntity;
+            if (actors[i] instanceof BlockEntity be) {
+                BlockPos pos = be.getBlockPos();
+                offsets[i].set(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5).sub(centerOfMass);
             }
-            Vector3dc force = sample.force;
-            // Torque about the centre of mass: sum(p x f) - c x sum(f).
-            torque.set(sample.moment).sub(centerOfMass.cross(force, new Vector3d()));
-            inverseInertia.transform(torque, angular).mul(radius);
-            double[] column = columns[i];
-            column[0] = force.x() * inverseMass;
-            column[1] = force.y() * inverseMass * VERTICAL_WEIGHT;
-            column[2] = force.z() * inverseMass;
-            column[3] = angular.x;
-            column[4] = angular.y;
-            column[5] = angular.z;
-            sideways.add(force.x(), 0.0, force.z());
-            sidewaysTotal += Math.hypot(force.x(), force.z());
-            for (double v : column) {
-                normTotal += v * v;
+            if (sample != null) {
+                forces[i].set(sample.force);
+                // Torque about the centre of mass: sum(p x f) - c x sum(f).
+                torques[i].set(sample.moment).sub(centerOfMass.cross(sample.force, new Vector3d()));
             }
         }
-
-        // Linear: velocity toward the goal (zero = hover), acceleration toward that velocity, plus beating gravity.
-        Vector3dc target = goal;
-        Vector3d here = worldCenter(subLevel, new Vector3d());
-        Vector3d desiredVelocity = new Vector3d();
-        if (target != null) {
-            desiredVelocity.set(target).sub(here);
-            double distance = desiredVelocity.length();
-            if (distance < DEAD_ZONE) {
-                desiredVelocity.zero();
-            } else {
-                desiredVelocity.mul(Math.min(MAX_SPEED, distance * POSITION_GAIN) / distance);
-            }
-        }
-        Vector3d acceleration = new Vector3d(desiredVelocity).sub(handle.getLinearVelocity(new Vector3d())).mul(VELOCITY_GAIN);
-        clampLength(acceleration, MAX_ACCEL);
-        acceleration.sub(DimensionPhysicsData.getGravity(subLevel.getLevel()));
-        Vector3d localAcceleration = orientation.transformInverse(acceleration, new Vector3d());
-
-        // Angular: level out, and face the goal if the thrusters mostly push one way.
-        Vector3d up = orientation.transform(new Vector3d(0.0, 1.0, 0.0));
-        Vector3d desiredSpin = up.cross(0.0, 1.0, 0.0, new Vector3d()).mul(LEVEL_GAIN);
-        if (target != null && sidewaysTotal > 0.0 && sideways.length() > FORWARD_BIAS * sidewaysTotal) {
-            double gx = target.x() - here.x;
-            double gz = target.z() - here.z;
-            Vector3d forward = orientation.transform(new Vector3d(sideways));
-            if (gx * gx + gz * gz > FACE_DISTANCE * FACE_DISTANCE && forward.x * forward.x + forward.z * forward.z > 1.0E-6) {
-                // Signed angle about +Y from forward to the goal.
-                double heading = Math.atan2(forward.z * gx - forward.x * gz, forward.x * gx + forward.z * gz);
-                desiredSpin.y += Mth.clamp(heading * YAW_GAIN, -MAX_YAW_RATE, MAX_YAW_RATE);
-            }
-        }
-        Vector3d angularAcceleration = desiredSpin.sub(handle.getAngularVelocity(new Vector3d())).mul(ANGULAR_GAIN);
-        clampLength(angularAcceleration, MAX_ANGULAR_ACCEL);
-        Vector3d localAngular = orientation.transformInverse(angularAcceleration, new Vector3d()).mul(radius);
-
-        double[] wanted = {
-                localAcceleration.x, localAcceleration.y * VERTICAL_WEIGHT, localAcceleration.z,
-                localAngular.x, localAngular.y, localAngular.z
-        };
-        if (throttles.length != n) {
-            throttles = new double[n];
-        }
-        ThrustAllocator.solve(columns, wanted, throttles, 1.0E-3 * normTotal / n + 1.0E-9);
+        PathFollower.Orders heading = orders;
+        Vector3d toGoal = heading == null ? null : shipMiddle(subLevel).negate().add(heading.point());
+        Vector3d velocity = handle.getLinearVelocity(new Vector3d());
+        shipVelocity = velocity;
+        double[] throttles = controller.step(forces, torques, offsets, reversible, mass.getMass(), mass.getInverseInertiaTensor(), orientation,
+                velocity, handle.getAngularVelocity(new Vector3d()), DimensionPhysicsData.getGravity(subLevel.getLevel()),
+                toGoal, heading == null ? 0.0 : heading.range(), heading != null && heading.careful(),
+                heading != null && heading.brake(), dt);
         for (int i = 0; i < n; i++) {
-            if (actors[i] != null) {
+            if (actors[i] != null && !BalloonLift.isGasSource(actors[i])) {
                 ThrustControl.setThrottle(actors[i], throttles[i]);
             }
         }
-    }
-
-    private static void clampLength(Vector3d v, double max) {
-        double length = v.length();
-        if (length > max) {
-            v.mul(max / length);
-        }
+        gasThrottle = BalloonLift.throttle(altitude, subLevel, actors, mass.getMass(), toGoal == null ? 0.0 : toGoal.y,
+                velocity.y, controller.unpoweredClimb(), dt);
     }
 
     // ---------------------------------------------------------------- lifecycle
@@ -467,6 +508,9 @@ public class ShipBrainBlockEntity extends BlockEntity implements BlockEntitySubL
         } else {
             released = false;
             releaseThrottles(thrusters);
+            for (Object thruster : thrusters) {
+                BrainSignal.forget(thruster);
+            }
         }
     }
 
@@ -490,6 +534,7 @@ public class ShipBrainBlockEntity extends BlockEntity implements BlockEntitySubL
         super.saveAdditional(tag, registries);
         tag.putString("mode", mode.name());
         tag.putInt("follow_distance", followDistance);
+        tag.putInt("signal", signal);
         if (followPlayer != null) {
             tag.putUUID("follow_player", followPlayer);
         }
@@ -521,6 +566,7 @@ public class ShipBrainBlockEntity extends BlockEntity implements BlockEntitySubL
             followDistance = tag.contains("follow_distance")
                     ? Mth.clamp(tag.getInt("follow_distance"), MIN_DISTANCE, MAX_DISTANCE)
                     : DEFAULT_DISTANCE;
+            signal = Mth.clamp(tag.getInt("signal"), 0, 15);
             followPlayer = tag.hasUUID("follow_player") ? tag.getUUID("follow_player") : null;
             stayPos = tag.contains("stay_x")
                     ? new Vector3d(tag.getDouble("stay_x"), tag.getDouble("stay_y"), tag.getDouble("stay_z"))

@@ -11,14 +11,14 @@ import net.minecraft.resources.ResourceLocation;
 import java.util.List;
 
 /**
- * Server to client: the player wrench-clicked a ship brain. Toggles link mode for that brain on the client and
- * lists the blocks on its ship that can be linked (to highlight them).
+ * Server to client: link mode for a ship brain started or stopped. Lists the blocks on its ship that can be linked (to highlight them).
  */
-public record BrainLinkModePayload(BlockPos brain, List<BlockPos> candidates) implements CustomPacketPayload {
+public record BrainLinkModePayload(boolean active, BlockPos brain, List<BlockPos> candidates) implements CustomPacketPayload {
     public static final Type<BrainLinkModePayload> TYPE =
             new Type<>(ResourceLocation.fromNamespaceAndPath(LostInTheSky.MODID, "brain_link_mode"));
 
     public static final StreamCodec<RegistryFriendlyByteBuf, BrainLinkModePayload> STREAM_CODEC = StreamCodec.composite(
+            ByteBufCodecs.BOOL, BrainLinkModePayload::active,
             BlockPos.STREAM_CODEC, BrainLinkModePayload::brain,
             BlockPos.STREAM_CODEC.apply(ByteBufCodecs.list()), BrainLinkModePayload::candidates,
             BrainLinkModePayload::new);

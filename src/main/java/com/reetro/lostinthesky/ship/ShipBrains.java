@@ -2,18 +2,14 @@ package com.reetro.lostinthesky.ship;
 
 import com.reetro.lostinthesky.LostInTheSky;
 import com.reetro.lostinthesky.client.ShipBrainLinkClient;
+import com.reetro.lostinthesky.client.ShipPathClient;
 import com.reetro.lostinthesky.network.BrainLinkModePayload;
-import com.reetro.lostinthesky.network.BrainToggleLinkPayload;
-import dev.ryanhcode.sable.Sable;
-import net.minecraft.core.BlockPos;
+import com.reetro.lostinthesky.network.ShipPathPayload;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.tags.TagKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.phys.Vec3;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.inventory.MenuType;
@@ -27,7 +23,6 @@ import net.minecraft.world.level.material.MapColor;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.common.extensions.IMenuTypeExtension;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
-import net.neoforged.neoforge.network.handling.IPayloadContext;
 import net.neoforged.neoforge.registries.DeferredBlock;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredItem;
@@ -38,9 +33,6 @@ public final class ShipBrains {
     /** Any wrench (Create's is in this tag). */
     public static final TagKey<net.minecraft.world.item.Item> WRENCHES =
             ItemTags.create(ResourceLocation.fromNamespaceAndPath("c", "tools/wrench"));
-    /** How far (squared, blocks) a player may be from a block they link. */
-    private static final double LINK_REACH_SQR = 10.0 * 10.0;
-
     private static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks(LostInTheSky.MODID);
     private static final DeferredRegister.Items ITEMS = DeferredRegister.createItems(LostInTheSky.MODID);
     private static final DeferredRegister<BlockEntityType<?>> BLOCK_ENTITIES =
@@ -92,30 +84,10 @@ public final class ShipBrains {
 
     private static void onRegisterPayloads(RegisterPayloadHandlersEvent event) {
         var registrar = event.registrar("1");
+        registrar.playToClient(ShipPathPayload.TYPE, ShipPathPayload.STREAM_CODEC,
+                (payload, context) -> ShipPathClient.handle(payload));
         registrar.playToClient(BrainLinkModePayload.TYPE, BrainLinkModePayload.STREAM_CODEC,
                 // Only ever runs on the client; the class reference is resolved lazily.
                 (payload, context) -> ShipBrainLinkClient.handle(payload));
-        registrar.playToServer(BrainToggleLinkPayload.TYPE, BrainToggleLinkPayload.STREAM_CODEC, ShipBrains::onToggleLink);
-    }
-
-    /** A player in link mode wrench-clicked a block: link or unlink it, after checking they really can. */
-    private static void onToggleLink(BrainToggleLinkPayload payload, IPayloadContext context) {
-        if (!(context.player() instanceof ServerPlayer player) || !isWrench(player.getMainHandItem())) {
-            return;
-        }
-        ServerLevel level = player.serverLevel();
-        BlockPos target = payload.target();
-        if (target.equals(payload.brain())
-                || !(level.getBlockEntity(payload.brain()) instanceof ShipBrainBlockEntity brain)
-                || !brain.isOnShip()
-                || Sable.HELPER.distanceSquaredWithSubLevels(level, player.getEyePosition(), Vec3.atCenterOf(target)) > LINK_REACH_SQR
-                || !brain.links().contains(target) && !brain.isLinkCandidate(target)) {
-            return;
-        }
-        boolean wasLinked = brain.links().contains(target);
-        boolean linked = brain.toggleLink(target);
-        String key = linked ? "linked" : wasLinked ? "unlinked" : "full";
-        player.displayClientMessage(Component.translatable(
-                "message.lost_in_the_sky.ship_brain." + key, brain.links().size()), true);
     }
 }

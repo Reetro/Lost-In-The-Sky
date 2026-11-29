@@ -2,15 +2,12 @@ package com.reetro.lostinthesky.ship;
 
 import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import com.reetro.lostinthesky.network.BrainLinkModePayload;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
-import net.minecraft.world.ItemInteractionResult;
-import net.minecraft.world.item.ItemStack;
-import net.neoforged.neoforge.network.PacketDistributor;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.EntityBlock;
@@ -53,24 +50,23 @@ public class ShipBrainBlock extends Block implements EntityBlock {
         return (BlockEntityTicker<T>) (BlockEntityTicker<ShipBrainBlockEntity>) ShipBrainBlockEntity::serverTick;
     }
 
-    /** Wrench: start or stop linking thrusters (the client highlights what can be linked). */
     @Override
-    protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos, Player player,
-                                              InteractionHand hand, BlockHitResult hit) {
-        if (!ShipBrains.isWrench(stack)) {
-            return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
+    protected boolean isSignalSource(BlockState state) {
+        return true;
+    }
+
+    /** The signal it works its burners and steam vents with. */
+    @Override
+    protected int getSignal(BlockState state, BlockGetter level, BlockPos pos, Direction direction) {
+        return level.getBlockEntity(pos) instanceof ShipBrainBlockEntity brain ? brain.signal() : 0;
+    }
+
+    @Override
+    protected void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean movedByPiston) {
+        if (!state.is(newState.getBlock()) && !level.isClientSide() && level.getBlockEntity(pos) instanceof ShipBrainBlockEntity brain) {
+            brain.stopSignal();
         }
-        if (level.isClientSide()) {
-            return ItemInteractionResult.SUCCESS;
-        }
-        if (level.getBlockEntity(pos) instanceof ShipBrainBlockEntity brain && player instanceof ServerPlayer serverPlayer) {
-            if (!brain.isOnShip()) {
-                player.displayClientMessage(Component.translatable("message.lost_in_the_sky.ship_brain.not_on_ship"), true);
-            } else {
-                PacketDistributor.sendToPlayer(serverPlayer, new BrainLinkModePayload(pos.immutable(), brain.linkCandidates()));
-            }
-        }
-        return ItemInteractionResult.CONSUME;
+        super.onRemove(state, level, pos, newState, movedByPiston);
     }
 
     @Override

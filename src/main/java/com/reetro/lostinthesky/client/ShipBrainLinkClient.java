@@ -4,7 +4,6 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.reetro.lostinthesky.LostInTheSky;
 import com.reetro.lostinthesky.network.BrainLinkModePayload;
-import com.reetro.lostinthesky.network.BrainToggleLinkPayload;
 import com.reetro.lostinthesky.ship.ShipBrainBlockEntity;
 import com.reetro.lostinthesky.ship.ShipBrains;
 import dev.ryanhcode.sable.Sable;
@@ -14,16 +13,12 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.InteractionHand;
-import net.minecraft.world.InteractionResult;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
-import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
-import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3d;
 
@@ -35,10 +30,8 @@ import java.util.List;
  *
  * <ul>
  *   <li>Holding a wrench: a blue line from every nearby brain to each block it's linked to.</li>
- *   <li>Wrench-click a brain: link mode (the server sends {@link BrainLinkModePayload}). The blocks on that ship
- *   that can move it are outlined (blue = linked, yellow = not). Wrench-click one to link/unlink it
- *   ({@link BrainToggleLinkPayload}; the click is cancelled so the wrench doesn't rotate it). Wrench-click the
- *   brain again or put the wrench away to stop.</li>
+ *   <li>Link mode (run by the server, see {@link com.reetro.lostinthesky.ship.ShipBrainLinking}): the blocks on
+ *   that ship that can move it are outlined (blue = linked, yellow = not).</li>
  * </ul>
  *
  * Ship blocks live in Sable's plot, so every position is moved to where the ship really is with the ship's
@@ -61,7 +54,7 @@ public final class ShipBrainLinkClient {
 
     public static void handle(BrainLinkModePayload payload) {
         LocalPlayer player = Minecraft.getInstance().player;
-        if (payload.brain().equals(activeBrain)) {
+        if (!payload.active()) {
             stop();
             return;
         }
@@ -97,26 +90,15 @@ public final class ShipBrainLinkClient {
     @SubscribeEvent
     public static void onClientTick(ClientTickEvent.Post event) {
         LocalPlayer player = Minecraft.getInstance().player;
-        if (activeBrain != null && (player == null || !ShipBrains.isWrench(player.getMainHandItem()) || activeBrainEntity() == null)) {
+        if (activeBrain != null && (player == null || activeBrainEntity() == null)) {
             stop();
         }
     }
 
-    @SubscribeEvent
-    public static void onRightClickBlock(PlayerInteractEvent.RightClickBlock event) {
-        if (!event.getLevel().isClientSide() || activeBrain == null || event.getHand() != InteractionHand.MAIN_HAND
-                || !ShipBrains.isWrench(event.getItemStack())) {
-            return;
-        }
-        BlockPos pos = event.getPos();
+    /** Link mode is on and this block can be linked or unlinked. */
+    public static boolean isLinkable(BlockPos pos) {
         ShipBrainBlockEntity brain = activeBrainEntity();
-        if (pos.equals(activeBrain) || brain == null || !candidates.contains(pos) && !brain.links().contains(pos)) {
-            return;
-        }
-        PacketDistributor.sendToServer(new BrainToggleLinkPayload(activeBrain, pos.immutable()));
-        event.getEntity().swing(InteractionHand.MAIN_HAND);
-        event.setCancellationResult(InteractionResult.SUCCESS);
-        event.setCanceled(true);
+        return brain != null && (candidates.contains(pos) || brain.links().contains(pos));
     }
 
     @SubscribeEvent
@@ -165,7 +147,7 @@ public final class ShipBrainLinkClient {
     }
 
     /** A point inside block {@code pos} (offsets 0..1), moved out of Sable's plot to where the ship is drawn. */
-    private static Vector3d toWorld(BlockPos pos, double dx, double dy, double dz, float partialTick) {
+    static Vector3d toWorld(BlockPos pos, double dx, double dy, double dz, float partialTick) {
         Vector3d point = new Vector3d(pos.getX() + dx, pos.getY() + dy, pos.getZ() + dz);
         ClientSubLevel subLevel = Sable.HELPER.getContainingClient(pos);
         return subLevel == null ? point : subLevel.renderPose(partialTick).transformPosition(point);
@@ -187,7 +169,7 @@ public final class ShipBrainLinkClient {
         }
     }
 
-    private static void line(VertexConsumer lines, PoseStack.Pose pose, Vec3 camera, Vector3d from, Vector3d to, int color) {
+    static void line(VertexConsumer lines, PoseStack.Pose pose, Vec3 camera, Vector3d from, Vector3d to, int color) {
         float x0 = (float) (from.x - camera.x);
         float y0 = (float) (from.y - camera.y);
         float z0 = (float) (from.z - camera.z);

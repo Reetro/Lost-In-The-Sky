@@ -103,6 +103,12 @@ public class ShipBrainScreen extends AbstractContainerScreen<ShipBrainMenu> {
         } else if (menu.locked() && menu.mode() != ShipBrainBlockEntity.Mode.OFF) {
             status = Component.translatable("gui.lost_in_the_sky.ship_brain.locked");
             color = WARN_TEXT;
+        } else if (menu.mode() != ShipBrainBlockEntity.Mode.OFF && menu.linkCount() > 0 && !menu.canTurn()) {
+            status = Component.translatable("gui.lost_in_the_sky.ship_brain.cant_turn");
+            color = WARN_TEXT;
+        } else if (menu.noWay()) {
+            status = Component.translatable("gui.lost_in_the_sky.ship_brain.no_way");
+            color = WARN_TEXT;
         } else {
             status = Component.translatable("gui.lost_in_the_sky.ship_brain.mode." + menu.mode().name().toLowerCase(java.util.Locale.ROOT));
         }
