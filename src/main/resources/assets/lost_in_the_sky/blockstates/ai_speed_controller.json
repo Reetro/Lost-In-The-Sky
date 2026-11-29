@@ -1,0 +1,16 @@
+{
+  "variants": {
+    "axis=y": {
+      "model": "lost_in_the_sky:block/ai_speed_controller"
+    },
+    "axis=z": {
+      "model": "lost_in_the_sky:block/ai_speed_controller",
+      "x": 90
+    },
+    "axis=x": {
+      "model": "lost_in_the_sky:block/ai_speed_controller",
+      "x": 90,
+      "y": 90
+    }
+  }
+}

@@ -91,6 +91,53 @@ Brain loop per linked cannon:
 - [ ] Roll for an attack, scaled by layer, reputation and time since the last attack; spawn ~100-150 blocks away, out of sight.
 - [ ] Optional: faction outposts (`sky_jigsaw`) act as hangars; destroying one stops attacks in that region for a while.
 
+### 8. Hostile mode for the AI Controller (ideas, 2026-11-29)
+Builds on the AI Controller (see AGENTS.md): a controller that learns what its linked controls do and finds its way with A*.
+
+Decided by Justin:
+- Hostile ships are **spawned enemies**. Justin builds the ships by hand and saves them to files.
+- **Create Big Cannons big cannons only**: no autocannons, no other mods' guns.
+- They target **the player's ship** and can **destroy it**.
+
+Where this differs from the sections above:
+- "Ship Brain" is now the AI Controller, and it moves ships only through its controls. The "small correcting forces" in section 5 no longer apply.
+- Autocannon steps in section 6 and "autocannons first" in the suggested order are out. That leaves loading a big cannon from code as the part to prove first.
+
+First, fix what would make enemies weak:
+- [ ] Better speed and turning: real test flights did about 1 block/s.
+- [ ] Save what the controller learned in the ship file, so a spawned enemy doesn't spend 30 s learning. Links are plot positions, so they must be remapped when the ship is placed.
+- [ ] Enemy controllers are locked: players can't open the GUI or link to them (until captured).
+- [ ] Share one pathfinding time limit between all AI ships (each can use about 3 ms a tick while searching).
+
+Keeping its distance:
+- [ ] Range band (do first): between a minimum and maximum (e.g. 40-60 blocks). Too far: approach. Too close: retreat. In between: turn to aim.
+- [ ] Circle the target (broadside): A* between points on a ring around it.
+- [ ] Attack runs: fly past firing, turn around far away, repeat. For nose guns and ships that can't reverse.
+- [ ] Height preference: fight from above, level or below, by where the guns point.
+- [ ] Line of sight: score ring points by whether the target is visible.
+- [ ] Let the guns decide: side guns circle with that side facing the target, nose guns make attack runs.
+
+Firing:
+- [ ] Fixed guns first: turn the whole ship, fire through an AI Redstone Emitter when lined up. Keep fire controls out of control learning.
+- [ ] New **AI Gunner** block on or beside a cannon mount: sets yaw and pitch and fires. Linked with the wrench like the other controls.
+- [ ] Lead from both ships' velocities; shell drop and drag (calculated, or learned by watching where shots land).
+- [ ] Don't fire if its own hull, an ally or terrain is in the way.
+- [ ] Skill setting: aim error and reaction time.
+- [ ] Recoil: make sure it can't tip the ship or spoil what the controller learned.
+
+Targets:
+- [ ] The player's ship: the physics object they're riding, or one they left nearby. Decide what it does when the player has no ship.
+- [ ] Aim point: hull, engines or balloon. Balloon shots are very strong, so make them a difficulty option.
+- [ ] Detection range, and a give-up range.
+- [ ] Teams (from the faction): AI ships don't shoot allies.
+
+Behavior (patrol, spot, fight, retreat, return home):
+- [ ] Retreat when controls stop working; relearn and limp home on what's left.
+- [ ] Leash to an island or region.
+- [ ] Loot or salvage for the KubeJS progression.
+
+Order: speed and turning, saved learning + spawning a saved ship, range band + target choice, fixed guns, AI Gunner, then circling, retreat and teams.
+
 ### Spikes to run first
 - [ ] `/lits spawnship <structure>` debug command: place a template, assemble it, check it flies when a player takes over. Do burners, propellers and fuel survive? Does placement need a tick before assembly? (Sable's `SubLevelSchematicSerializationContext` may let schematics hold ships directly.)
 - [ ] Do seated mobs move with the ship? Do unseated ones get kicked (`EntitySubLevelUtil.kickEntity`)?

@@ -4,16 +4,12 @@
   "package": "com.reetro.lostinthesky.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
-    "BurnerPoweredMixin",
     "ChunkAccessMixin",
     "ChunkSkyLightSourcesMixin",
-    "GasSignalMixin",
     "GravityProcessorMixin",
     "JigsawPlacerMixin",
     "PlayerRespawnLogicMixin",
-    "QueuedForceGroupMixin",
-    "ServerLevelMixin",
-    "ServerSubLevelMixin"
+    "ServerLevelMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -1,0 +1,27 @@
+package com.reetro.lostinthesky.client;
+
+import com.reetro.lostinthesky.LostInTheSky;
+import com.reetro.lostinthesky.ai.AiBlocks;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
+
+/** Client registrations for the AI controller. */
+@EventBusSubscriber(modid = LostInTheSky.MODID, value = Dist.CLIENT)
+public final class AiClient {
+    private AiClient() {
+    }
+
+    @SubscribeEvent
+    public static void onRegisterScreens(RegisterMenuScreensEvent event) {
+        event.register(AiBlocks.AI_CONTROLLER_MENU.get(), AiControllerScreen::new);
+    }
+
+    @SubscribeEvent
+    public static void onRegisterRenderers(EntityRenderersEvent.RegisterRenderers event) {
+        event.registerBlockEntityRenderer(AiBlocks.AI_CONTROLLER_BE.get(), AiControllerRenderer::new);
+        event.registerBlockEntityRenderer(AiBlocks.AI_SPEED_CONTROLLER_BE.get(), AiSpeedControllerRenderer::new);
+    }
+}

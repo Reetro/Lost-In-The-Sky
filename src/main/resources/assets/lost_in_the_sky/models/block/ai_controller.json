@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/cube",
+  "textures": {
+    "particle": "lost_in_the_sky:block/ai_controller",
+    "north": "create:block/gearbox",
+    "south": "lost_in_the_sky:block/ai_controller",
+    "east": "lost_in_the_sky:block/ai_controller",
+    "west": "lost_in_the_sky:block/ai_controller",
+    "up": "lost_in_the_sky:block/ai_controller",
+    "down": "lost_in_the_sky:block/ai_controller"
+  }
+}
