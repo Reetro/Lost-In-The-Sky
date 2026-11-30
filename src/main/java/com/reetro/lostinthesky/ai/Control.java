@@ -13,6 +13,8 @@ final class Control {
     double lag = 0.3;
     /** Not 0: only works while moving, like a rudder or steered wheels, and this is the speed it was learned at. */
     double learnedSpeed;
+    /** The share of its speed the vehicle lost while this was tried on the move. */
+    double slows;
     boolean learned;
 
     /** What the AI wants it at. */
@@ -34,6 +36,11 @@ final class Control {
         this.min = min;
     }
 
+    /** A brake, if it turns the vehicle only by holding one side back. What it holds back, other controls can't work. */
+    boolean brakes() {
+        return slows > 0.4;
+    }
+
     boolean works() {
         for (double e : effect) {
             if (e != 0.0) {
@@ -47,6 +54,7 @@ final class Control {
         java.util.Arrays.fill(effect, 0.0);
         lag = 0.3;
         learnedSpeed = 0.0;
+        slows = 0.0;
         learned = false;
     }
 

@@ -25,6 +25,8 @@ final class ControlLearner {
     private static final double RUN_UP = 4.0;
     private static final double SHAFT_TEST = 0.25;
     private static final double RUN_TEST = 0.4;
+    /** Fast enough to see what a rudder or steering does (blocks a second). Wheels would run off with it. */
+    private static final double RUN_SPEED = 4.0;
     /** Smaller accelerations than these are noise. */
     private static final double[] NOISE = {0.03, 0.15, 0.03, 0.006};
     /** Effects this much smaller than the control's biggest are taken for crosstalk. */
@@ -47,6 +49,7 @@ final class ControlLearner {
     private double[] reading;
     private boolean running;
     private double runSpeed;
+    private double push;
     /** How far it has risen since it found out how to. */
     private double climbed;
 
@@ -110,9 +113,11 @@ final class ControlLearner {
             pilot.hold(motion, controls, control, climbed < CLEARANCE ? 1.5 : 0.0);
         }
         if (pass == Pass.MOVING && step != Step.SETTLE) {
+            // Hold it steady during the test itself: making up for lost speed would hide a brake.
+            push = step == Step.TRY ? push : Math.clamp((RUN_SPEED - pilot.forwardSpeed(motion)) * RUN_TEST / RUN_SPEED, 0.02, RUN_TEST);
             for (Control c : controls) {
                 if (c != control && drives(c, pilot)) {
-                    c.value = Math.clamp(RUN_TEST * Math.signum(pilot.along(c)), c.min, 1.0);
+                    c.value = Math.clamp(push * Math.signum(pilot.along(c)), c.min, 1.0);
                 }
             }
         }
@@ -241,6 +246,7 @@ final class ControlLearner {
             control.effect[a] = a != Motion.YAW && Math.abs(found[a]) < biggest * CROSSTALK ? 0.0 : found[a];
         }
         if (pass == Pass.MOVING && control.effect[Motion.YAW] != 0.0) {
+            control.slows = runSpeed > 0.5 ? Math.clamp(1.0 - pilot.forwardSpeed(motion) / runSpeed, 0.0, 1.0) : 0.0;
             control.learnedSpeed = Math.abs(runSpeed) < 0.2 ? Math.copySign(0.2, runSpeed) : runSpeed;
         }
         control.learned = true;

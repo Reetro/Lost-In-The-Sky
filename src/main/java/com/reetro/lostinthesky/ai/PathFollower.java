@@ -18,6 +18,9 @@ final class PathFollower {
     private static final double LOOK_AHEAD = 10.0;
     /** How many seconds ahead to look for something in the way. */
     private static final double STOP_TIME = 3.0;
+    /** Going faster than this, it looks this many seconds farther ahead for each block a second more. */
+    private static final double EASY_SPEED = 3.0;
+    private static final double MORE_TIME = 1.5;
     /** Top speed with something within its margin, or soon to be. */
     private static final double TIGHT_SPEED = 1.5;
 
@@ -28,8 +31,9 @@ final class PathFollower {
      * @param brake   stop: something's in the way, or it's still climbing or sinking to the path's height
      * @param speed   how fast it may go: slower where there's little room
      * @param stop    the point is where it's to stay, not just somewhere on the way
+     * @param runway  how much farther the way goes straight on past the point
      */
-    record Orders(Vector3d point, double range, boolean careful, boolean brake, double speed, boolean stop) {
+    record Orders(Vector3d point, double range, boolean careful, boolean brake, double speed, boolean stop, double runway) {
     }
 
     @Nullable
@@ -85,7 +89,7 @@ final class PathFollower {
                 squeezing = true;
                 searchGoal = new Vector3d(goal);
                 search = new PathSearch(grid, at, searchGoal, range, radius, halfHeight, flat, true);
-                return map == null ? new Orders(new Vector3d(at), range, true, true, TIGHT_SPEED, true) : steer(at, velocity, goal, range, flat);
+                return map == null ? new Orders(new Vector3d(at), range, true, true, TIGHT_SPEED, true, 0.0) : steer(at, velocity, goal, range, flat);
             }
             map = search;
             // Keep a path that still works: starting over each time would restart it on the first leg.
@@ -100,14 +104,14 @@ final class PathFollower {
             age = 0;
         }
         if (map == null) {
-            return new Orders(new Vector3d(at), range, true, true, TIGHT_SPEED, true);
+            return new Orders(new Vector3d(at), range, true, true, TIGHT_SPEED, true, 0.0);
         }
         return steer(at, velocity, goal, range, flat);
     }
 
     private Orders steer(Vector3dc at, Vector3dc velocity, Vector3dc goal, double range, boolean flat) {
         if (tick % CHECK_TICKS == 0) {
-            Vector3d soon = new Vector3d(velocity).mul(STOP_TIME).add(at);
+            Vector3d soon = new Vector3d(velocity).mul(STOP_TIME + Math.max(0.0, velocity.length() - EASY_SPEED) * MORE_TIME).add(at);
             danger = velocity.lengthSquared() > 0.25 && map.worse(at, soon);
             speed = map.clear(at, soon) ? Double.POSITIVE_INFINITY : TIGHT_SPEED;
         }
@@ -125,7 +129,7 @@ final class PathFollower {
             boolean nearEnd = Math.hypot(end.x - at.x(), end.z - at.z()) <= map.cell * 2.0;
             double height = map.clear(end, new Vector3d(end.x, pathGoal.y, end.z)) && nearEnd
                     && map.clear(at, new Vector3d(at.x(), pathGoal.y, at.z())) ? goal.y() : end.y;
-            return new Orders(new Vector3d(goal.x(), height, goal.z()), range, true, danger, speed, true);
+            return new Orders(new Vector3d(goal.x(), height, goal.z()), range, true, danger, speed, true, 0.0);
         }
         // Where it is on the path, and the point a little farther on.
         double bestDistance = Double.POSITIVE_INFINITY;
@@ -142,17 +146,19 @@ final class PathFollower {
         }
         leg = bestLeg;
         if (path.size() < 2) {
-            return new Orders(new Vector3d(path.getFirst()), 3.0, true, danger, speed, true);
+            return new Orders(new Vector3d(path.getFirst()), 3.0, true, danger, speed, true, 0.0);
         }
         Vector3d point = path.get(leg).lerp(path.get(leg + 1), bestShare, new Vector3d());
         double height = point.y;
         double ahead = LOOK_AHEAD;
+        double runway = 0.0;
         int i = leg;
         while (true) {
             Vector3d end = path.get(i + 1);
             double length = point.distance(end);
             if (length >= ahead) {
                 point.lerp(end, ahead / length);
+                runway = point.distance(end);
                 break;
             }
             point.set(end);
@@ -169,6 +175,7 @@ final class PathFollower {
         // Pushed off the path so the straight way there would hit something: get back on it first.
         Vector3d back = path.get(leg).lerp(path.get(leg + 1), bestShare, new Vector3d());
         for (int tries = 0; tries < 4 && back.distance(at) > 1.0 && map.worse(at, point); tries++) {
+            runway = 0.0;
             point.lerp(back, tries == 3 ? 1.0 : 0.5);
         }
         // Too high or low for the path: stop and get to its height, unless the way ahead is clear from here anyway.
@@ -178,7 +185,7 @@ final class PathFollower {
         }
         // The end of a path that couldn't get there: wait near it rather than press up against what's in the way.
         boolean deadEnd = !reached && leg >= path.size() - 2;
-        return new Orders(point, deadEnd ? map.cell * 2.0 : 1.0, true, danger || wrongHeight, speed, deadEnd);
+        return new Orders(point, deadEnd ? map.cell * 2.0 : 1.0, true, danger || wrongHeight, speed, deadEnd, runway);
     }
 
     /** Whether the whole ship would clear the corner it's coming to if it made for the next leg now. */

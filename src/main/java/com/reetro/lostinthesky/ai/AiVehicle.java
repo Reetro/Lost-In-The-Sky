@@ -1,0 +1,455 @@
+package com.reetro.lostinthesky.ai;
+
+import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
+import dev.ryanhcode.sable.Sable;
+import dev.ryanhcode.sable.api.SubLevelHelper;
+import dev.ryanhcode.sable.api.physics.handle.RigidBodyHandle;
+import dev.ryanhcode.sable.companion.math.BoundingBox3ic;
+import dev.ryanhcode.sable.sublevel.SubLevel;
+import dev.ryanhcode.sable.sublevel.plot.PlotChunkHolder;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.phys.AABB;
+import org.jetbrains.annotations.Nullable;
+import org.joml.Quaterniond;
+import org.joml.Vector3d;
+import org.joml.Vector3dc;
+
+/**
+ * The body an {@link AiBrain} works with: knows its controls, how it's moving, how big it is and how to get somewhere.
+ * Decides nothing. It knows nothing about engines, balloons or wheels either: {@link ControlLearner} finds out what
+ * each control does, {@link Pilot} uses them and {@link PathFollower} goes round obstacles.
+ */
+final class AiVehicle {
+    static final int MAX_LINKS = 64;
+    private static final double TICK = 0.05;
+    /** Game ticks between changes to the controls. */
+    private static final int OUTPUT_TICKS = 4;
+    /** How often to look again where other vehicles are. */
+    private static final int GRID_TICKS = 20;
+    /** Share of its radius a vehicle's height can grow by for leaning. */
+    private static final double MAX_LEAN = 0.35;
+
+    private final AiControllerBlockEntity controller;
+    /** By where they are (plot coordinates, so they move with the vehicle). */
+    private final Map<BlockPos, Control> controls = new LinkedHashMap<>();
+    private final ControlLearner learner = new ControlLearner();
+    private final Pilot pilot = new Pilot();
+    private final PathFollower navigator = new PathFollower();
+    @Nullable
+    private PathSearch.Grid grid;
+    private long gridTime;
+    private int gridCell;
+    private long sizeTime = Long.MIN_VALUE / 2;
+    private double radius;
+    private double halfHeight;
+    private double lean;
+    private boolean locked;
+    /** Its controls are being worked, and have to be set; otherwise they're left as they are. */
+    private boolean active;
+    private boolean outputsOn;
+    private volatile Vector3dc velocity = new Vector3d();
+    private volatile Vector3dc spin = new Vector3d();
+    // This tick's:
+    @Nullable
+    private SubLevel subLevel;
+    private Motion motion = new Motion(new Quaterniond(), velocity, spin);
+    private List<Control> list = List.of();
+
+    AiVehicle(AiControllerBlockEntity controller) {
+        this.controller = controller;
+    }
+
+    @Nullable
+    private Level level() {
+        return controller.getLevel();
+    }
+
+    @Nullable
+    private SubLevel subLevel() {
+        return level() == null ? null : Sable.HELPER.getContaining(controller);
+    }
+
+    /** The controller is on a Sable physics object. */
+    boolean isOnShip() {
+        return subLevel() != null;
+    }
+
+    /** Where the controller is in the world. */
+    Vector3d controllerPosition() {
+        BlockPos pos = controller.getBlockPos();
+        Vector3d center = new Vector3d(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+        SubLevel ship = subLevel();
+        return ship == null ? center : ship.logicalPose().transformPosition(center);
+    }
+
+    private static Vector3d middle(SubLevel subLevel) {
+        BoundingBox3ic bounds = subLevel.getPlot().getBoundingBox();
+        return subLevel.logicalPose().transformPosition(new Vector3d((bounds.minX() + bounds.maxX() + 1) * 0.5,
+                (bounds.minY() + bounds.maxY() + 1) * 0.5, (bounds.minZ() + bounds.maxZ() + 1) * 0.5));
+    }
+
+    /** They're standing on or riding this vehicle. */
+    boolean carries(Player player) {
+        return subLevel != null && Sable.HELPER.getTrackingOrVehicleSubLevel(player) == subLevel;
+    }
+
+    // ---------------------------------------------------------------- state
+
+    boolean locked() {
+        return locked;
+    }
+
+    boolean hasControls() {
+        return !controls.isEmpty();
+    }
+
+    boolean canMove() {
+        return pilot.canMove() || pilot.canFly();
+    }
+
+    boolean canTurn() {
+        return pilot.canTurn();
+    }
+
+    /** It found no way all the way to where it's going. */
+    boolean noWay() {
+        return navigator.noWay();
+    }
+
+    PathFollower navigator() {
+        return navigator;
+    }
+
+    /** From the physics thread. */
+    void setVelocity(RigidBodyHandle handle) {
+        velocity = handle.getLinearVelocity(new Vector3d());
+        spin = handle.getAngularVelocity(new Vector3d());
+    }
+
+    // ---------------------------------------------------------------- linking
+
+    List<BlockPos> links() {
+        return List.copyOf(controls.keySet());
+    }
+
+    private boolean isControl(BlockPos pos) {
+        return level() != null && (level().getBlockState(pos).getBlock() instanceof AiRedstoneEmitterBlock
+                || level().getBlockEntity(pos) instanceof AiSpeedControllerBlockEntity);
+    }
+
+    /** Blocks on this vehicle that can be linked. */
+    List<BlockPos> linkCandidates() {
+        List<BlockPos> found = new ArrayList<>();
+        SubLevel subLevel = subLevel();
+        if (subLevel == null) {
+            return found;
+        }
+        for (PlotChunkHolder holder : subLevel.getPlot().getLoadedChunks()) {
+            var chunk = holder.getChunk();
+            for (int index = 0; index < chunk.getSectionsCount(); index++) {
+                LevelChunkSection section = chunk.getSection(index);
+                if (section.hasOnlyAir() || !section.maybeHas(state -> state.getBlock() instanceof AiRedstoneEmitterBlock
+                        || state.getBlock() instanceof AiSpeedControllerBlock)) {
+                    continue;
+                }
+                int bottom = chunk.getSectionYFromSectionIndex(index) << 4;
+                for (BlockPos pos : BlockPos.betweenClosed(chunk.getPos().getMinBlockX(), bottom, chunk.getPos().getMinBlockZ(),
+                        chunk.getPos().getMaxBlockX(), bottom + 15, chunk.getPos().getMaxBlockZ())) {
+                    if (isControl(pos)) {
+                        found.add(pos.immutable());
+                    }
+                }
+            }
+        }
+        return found;
+    }
+
+    boolean isLinkCandidate(BlockPos pos) {
+        Level level = level();
+        return level != null && isControl(pos) && Sable.HELPER.getContaining(level, pos) == subLevel();
+    }
+
+    /** Links or unlinks a control. Returns true if it's linked now; false if unlinked or there are too many. */
+    boolean toggleLink(BlockPos pos) {
+        boolean linked = false;
+        if (controls.containsKey(pos)) {
+            output(pos, 0.0);
+            controls.remove(pos);
+        } else if (controls.size() < MAX_LINKS) {
+            boolean shaft = level() != null && level().getBlockEntity(pos) instanceof AiSpeedControllerBlockEntity;
+            controls.put(pos.immutable(), new Control(shaft ? -1.0 : 0.0));
+            linked = true;
+        } else {
+            return false;
+        }
+        linksChanged();
+        return linked;
+    }
+
+    private void linksChanged() {
+        learner.cancel();
+        controller.sendData();
+        controller.setChanged();
+    }
+
+    // ---------------------------------------------------------------- every tick
+
+    /** Call first every tick. */
+    void update(ServerLevel level) {
+        if (level.getGameTime() % 20 == 0 && controls.keySet().removeIf(pos -> level.isLoaded(pos) && !isControl(pos))) {
+            linksChanged();
+        }
+        subLevel = subLevel();
+        locked = subLevel != null && PhysicsLock.isLocked(level, subLevel);
+        active = false;
+    }
+
+    /** Takes in how it's moving; before anything that drives it. */
+    void sense() {
+        list = new ArrayList<>(controls.values());
+        motion = new Motion(subLevel.logicalPose().orientation(), velocity, spin);
+        Direction forward = controller.getBlockState().getValue(AiControllerBlock.HORIZONTAL_FACING);
+        pilot.setHint(forward.getStepX(), forward.getStepZ());
+        pilot.observe(motion, list, TICK);
+        if (!needsToLearn()) {
+            pilot.survey(list);
+        }
+        active = true;
+    }
+
+    /** Call last every tick: passes what it decided on to the controls. */
+    void output(ServerLevel level) {
+        if (active && level.getGameTime() % OUTPUT_TICKS == 0) {
+            controls.forEach((pos, control) -> output(pos, control.min < 0.0 ? control.value : control.power() / 15.0));
+            outputsOn = true;
+        }
+    }
+
+    // ---------------------------------------------------------------- things to do, one each tick
+
+    /** Goes there, or a step closer. True if it's there and stopped. */
+    boolean driveTo(ServerLevel level, Vector3dc goal, double range) {
+        if (level.getGameTime() - sizeTime >= GRID_TICKS) {
+            sizeTime = level.getGameTime();
+            measure(level, subLevel);
+        }
+        Vector3d middle = middle(subLevel);
+        // The goal is for the controller's height; the path is for the middle of the vehicle.
+        Vector3d middleGoal = new Vector3d(goal);
+        middleGoal.y += middle.y - controllerPosition().y;
+        boolean flat = !pilot.canFly();
+        int cell = PathSearch.cellSize(radius, halfHeight, flat);
+        if (grid == null || gridCell != cell || level.getGameTime() - gridTime >= GRID_TICKS) {
+            LevelGrid world = new LevelGrid(level, subLevel, middle, cell);
+            grid = flat ? new GroundGrid(level, world, cell, middle.y - halfHeight, middle) : world;
+            gridCell = cell;
+            gridTime = level.getGameTime();
+        }
+        PathFollower.Orders orders = navigator.update(grid, middle, velocity, middleGoal, range, radius, halfHeight, flat);
+        pilot.setTopSpeed(Math.min(orders.speed(), controller.topSpeed()));
+        pilot.setMayPark(orders.stop());
+        pilot.setRunway(orders.runway());
+        pilot.drive(motion, list, new Vector3d(orders.point()).sub(middle), orders.range(), orders.careful(), orders.brake());
+        return pilot.parked();
+    }
+
+    /** Stops where it is and stays up. */
+    void holdStill() {
+        navigator.reset();
+        pilot.setMayPark(true);
+        pilot.setRunway(0.0);
+        pilot.drive(motion, list, new Vector3d(), 1.0, true, true);
+    }
+
+    /** Everything off. */
+    void shutDown() {
+        learner.cancel();
+        pilot.reset();
+        forgetRoute();
+        for (Control control : controls.values()) {
+            control.value = 0.0;
+            control.actual = 0.0;
+        }
+        if (outputsOn) {
+            allOff();
+        }
+    }
+
+    /** Leaves every control as it is: shutting off a burner would drop it the moment it's unlocked. */
+    void leaveAlone() {
+        pilot.reset();
+    }
+
+    /** Where it's going has changed: look for a new way. */
+    void forgetRoute() {
+        navigator.reset();
+        grid = null;
+    }
+
+    /** Sets all its controls to zero, now. */
+    void allOff() {
+        outputsOn = false;
+        controls.keySet().forEach(pos -> output(pos, 0.0));
+    }
+
+    // ---------------------------------------------------------------- learning
+
+    boolean learning() {
+        return learner.running();
+    }
+
+    /** Which control it's learning, from 1. */
+    int learned() {
+        return learner.done();
+    }
+
+    int learnTotal() {
+        return learner.total();
+    }
+
+    boolean needsToLearn() {
+        return learner.running() || controls.values().stream().anyMatch(control -> !control.learned);
+    }
+
+    void startLearning() {
+        learner.start(new ArrayList<>(controls.values()));
+    }
+
+    void cancelLearning() {
+        learner.cancel();
+    }
+
+    /** Tries out its controls. True if that was the last of it. */
+    boolean learn() {
+        if (!learner.running()) {
+            learner.start(list);
+        }
+        learner.update(motion, list, pilot, TICK);
+        if (!learner.running()) {
+            forgetRoute();
+            return true;
+        }
+        return false;
+    }
+
+    // ---------------------------------------------------------------- insides
+
+    /**
+     * How far the vehicle reaches from its middle: its own blocks, its moving parts (contraptions, such as big
+     * propellers, aren't blocks any more) and whatever is joined to it. Height allows for how far it has been leaning.
+     */
+    private void measure(ServerLevel level, SubLevel subLevel) {
+        BoundingBox3ic own = subLevel.getPlot().getBoundingBox();
+        Vector3d center = new Vector3d((own.minX() + own.maxX() + 1) * 0.5, (own.minY() + own.maxY() + 1) * 0.5,
+                (own.minZ() + own.maxZ() + 1) * 0.5);
+        Vector3d reach = new Vector3d();
+        Set<SubLevel> parts = new HashSet<>(SubLevelHelper.getConnectedChain(subLevel));
+        parts.add(subLevel);
+        for (SubLevel part : parts) {
+            BoundingBox3ic bounds = part.getPlot().getBoundingBox();
+            AABB box = new AABB(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX() + 1, bounds.maxY() + 1, bounds.maxZ() + 1);
+            stretch(reach, center, subLevel, part, box);
+            for (AbstractContraptionEntity entity : level.getEntitiesOfClass(AbstractContraptionEntity.class, box.inflate(2.0),
+                    entity -> Sable.HELPER.getContaining(entity) == part)) {
+                stretch(reach, center, subLevel, part, entity.getBoundingBox());
+            }
+        }
+        radius = Math.hypot(reach.x, reach.z);
+        // Leaning, a long vehicle reaches higher and lower. Remember it for a while: it's likely to lean again.
+        Vector3d up = subLevel.logicalPose().orientation().transformInverse(new Vector3d(0.0, 1.0, 0.0));
+        double leaning = Math.abs(up.x) * reach.x + Math.abs(up.y) * reach.y + Math.abs(up.z) * reach.z - reach.y;
+        lean = Math.max(Math.min(leaning, radius * MAX_LEAN), lean - 0.25);
+        halfHeight = reach.y + Math.max(0.0, lean);
+    }
+
+    /** Stretches {@code reach} to take in a box in a part's plot. */
+    private static void stretch(Vector3d reach, Vector3dc center, SubLevel self, SubLevel part, AABB box) {
+        for (int i = 0; i < 8; i++) {
+            Vector3d corner = new Vector3d((i & 1) == 0 ? box.minX : box.maxX, (i & 2) == 0 ? box.minY : box.maxY,
+                    (i & 4) == 0 ? box.minZ : box.maxZ);
+            if (part != self) {
+                self.logicalPose().transformPositionInverse(part.logicalPose().transformPosition(corner));
+            }
+            reach.max(corner.sub(center).absolute());
+        }
+    }
+
+    private void output(BlockPos pos, double value) {
+        Level level = level();
+        if (level == null || !level.isLoaded(pos)) {
+            return;
+        }
+        if (level.getBlockEntity(pos) instanceof AiSpeedControllerBlockEntity speed) {
+            if (value == 0.0) {
+                speed.stop();
+            } else {
+                speed.setSpeedShare(value);
+            }
+        } else {
+            AiRedstoneEmitterBlock.set(level, pos, (int) Math.round(Mth.clamp(value, 0.0, 1.0) * 15.0));
+        }
+    }
+
+    // ---------------------------------------------------------------- saving and sync
+
+    void write(CompoundTag tag, boolean clientPacket) {
+        ListTag list = new ListTag();
+        controls.forEach((pos, control) -> {
+            CompoundTag entry = new CompoundTag();
+            entry.putLong("pos", pos.asLong());
+            entry.putDouble("min", control.min);
+            if (!clientPacket && control.learned) {
+                for (int axis = 0; axis < Motion.AXES; axis++) {
+                    entry.putDouble("effect" + axis, control.effect[axis]);
+                }
+                entry.putDouble("lag_seconds", control.lag);
+                entry.putDouble("learned_forward_speed", control.learnedSpeed);
+                entry.putDouble("slows", control.slows);
+                entry.putDouble("actual", control.actual);
+                entry.putDouble("value", control.value);
+            }
+            list.add(entry);
+        });
+        tag.put("controls", list);
+    }
+
+    void read(CompoundTag tag) {
+        controls.clear();
+        ListTag list = tag.getList("controls", Tag.TAG_COMPOUND);
+        for (int i = 0; i < Math.min(list.size(), MAX_LINKS); i++) {
+            CompoundTag entry = list.getCompound(i);
+            Control control = new Control(entry.getDouble("min"));
+            // "lag" is what versions that misread redstone saved: learn again.
+            // A nonzero "learned_speed" was measured when forward was the other way: learn again.
+            if (entry.contains("lag_seconds") && entry.getDouble("learned_speed") == 0.0) {
+                for (int axis = 0; axis < Motion.AXES; axis++) {
+                    control.effect[axis] = entry.getDouble("effect" + axis);
+                }
+                control.lag = entry.getDouble("lag_seconds");
+                control.learnedSpeed = entry.getDouble("learned_forward_speed");
+                control.slows = entry.getDouble("slows");
+                control.actual = entry.getDouble("actual");
+                control.value = entry.getDouble("value");
+                // Saved before brakes were told from steering: learn again.
+                control.learned = control.learnedSpeed == 0.0 || entry.contains("slows");
+            }
+            controls.put(BlockPos.of(entry.getLong("pos")), control);
+        }
+        outputsOn = true; // whatever they were left at, shutDown() has to be able to clear it
+    }
+}

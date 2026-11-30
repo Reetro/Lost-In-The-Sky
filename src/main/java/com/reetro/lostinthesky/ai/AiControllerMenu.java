@@ -45,8 +45,8 @@ public class AiControllerMenu extends AbstractContainerMenu {
         addDataSlots(data);
     }
 
-    public AiControllerBlockEntity.Mode mode() {
-        return AiControllerBlockEntity.Mode.byId(data.get(0));
+    public AiOrders.Mode mode() {
+        return AiOrders.Mode.byId(data.get(0));
     }
 
     public int followDistance() {

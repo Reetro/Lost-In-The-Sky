@@ -22,7 +22,7 @@ final class Pilot {
     private static final double STEADY = 0.35;
     private static final int SWEEPS = 25;
     private static final double SMOOTH = 0.4;
-    private static final double MAX_SPEED = 8.0;
+    static final double MAX_SPEED = 5.0;
     private static final double MAX_CLIMB = 4.0;
     private static final double MAX_TURN = 0.8;
     /** Share of an axis' acceleration a vehicle needs both ways before it counts as able to move along it. */
@@ -40,6 +40,8 @@ final class Pilot {
     private boolean canFly;
     private boolean canTurn;
     private boolean canSlide;
+    /** Holding one side back is the only way it can turn. */
+    private boolean steersByBrakes;
     /** Controls can also push backward. */
     private boolean canReverse;
     private double maxForward;
@@ -48,6 +50,7 @@ final class Pilot {
     private boolean mayPark = true;
     private boolean turning;
     private double gentle = 1.0;
+    private double runway;
     private double topSpeed = MAX_SPEED;
     private double hintX = 1.0;
     private double hintZ;
@@ -56,6 +59,11 @@ final class Pilot {
     void setHint(double x, double z) {
         hintX = x;
         hintZ = z;
+    }
+
+    /** How much farther it goes straight on past the point it's heading for, so needn't slow down for it. */
+    void setRunway(double blocks) {
+        runway = blocks;
     }
 
     /** How fast it may go from now on. */
@@ -67,6 +75,11 @@ final class Pilot {
         last = null;
         turnSide = 0.0;
         parked = false;
+    }
+
+    /** Shut down at its destination. */
+    boolean parked() {
+        return parked;
     }
 
     boolean canFly() {
@@ -99,7 +112,8 @@ final class Pilot {
      */
     void survey(List<Control> controls) {
         // The line the controls push along hardest, whichever way round each one is.
-        double xx = 0.0, xz = 0.0, zz = 0.0, up = 0.0, left = 0.0, right = 0.0;
+        steersByBrakes = !turns(controls, false) && turns(controls, true);
+        double xx = 0.0, xz = 0.0, zz = 0.0, up = 0.0;
         for (Control c : controls) {
             if (c.learnedSpeed == 0.0) {
                 xx += c.effect[0] * c.effect[0];
@@ -107,8 +121,6 @@ final class Pilot {
                 zz += c.effect[2] * c.effect[2];
             }
             up += Math.abs(c.effect[Motion.UP]);
-            left += Math.max(c.effect[Motion.YAW], c.min * c.effect[Motion.YAW]);
-            right += Math.max(-c.effect[Motion.YAW], -c.min * c.effect[Motion.YAW]);
         }
         double angle = 0.5 * Math.atan2(2.0 * xz, xx - zz);
         forwardX = Math.cos(angle);
@@ -149,7 +161,23 @@ final class Pilot {
         canReverse = back > ahead * 0.3;
         canSlide = slide > ahead * 0.5;
         canFly = up > 0.3;
-        canTurn = left > 0.005 && right > 0.005;
+        canTurn = turns(controls, true);
+    }
+
+    /** Whether these can turn it both ways. */
+    private static boolean turns(List<Control> controls, boolean brakesToo) {
+        double left = 0.0, right = 0.0;
+        for (Control c : controls) {
+            if (brakesToo || !c.brakes()) {
+                left += Math.max(c.effect[Motion.YAW], c.min * c.effect[Motion.YAW]);
+                right += Math.max(-c.effect[Motion.YAW], -c.min * c.effect[Motion.YAW]);
+            }
+        }
+        return left > 0.005 && right > 0.005;
+    }
+
+    private boolean use(Control c) {
+        return c.learned && (steersByBrakes || !c.brakes());
     }
 
     /** Call every tick, even when not driving, so it knows how the motion is changing. */
@@ -206,7 +234,9 @@ final class Pilot {
         }
         double[] want = new double[Motion.AXES];
         want[Motion.UP] = Math.clamp(toPoint.y() * 0.25, -MAX_CLIMB, MAX_CLIMB);
-        double fast = Math.min(Math.min(topSpeed, MAX_SPEED * gentle), Math.min(left * (canReverse ? 0.35 : 0.2), Math.sqrt(Math.max(0.0, maxForward) * left)));
+        double room = left + runway * 0.5;
+        double fast = Math.min(Math.min(topSpeed, MAX_SPEED * gentle),
+                Math.min(room * (canReverse ? 0.35 : 0.2), Math.sqrt(Math.max(0.0, maxForward) * room)));
         if (brake) {
             fast = 0.0;
         }
@@ -230,7 +260,7 @@ final class Pilot {
             boolean turnsOnlyMoving = false;
             boolean turnsStill = false;
             for (Control c : controls) {
-                if (Math.abs(c.effect[Motion.YAW]) > 0.005) {
+                if (use(c) && Math.abs(c.effect[Motion.YAW]) > 0.005) {
                     turnsOnlyMoving |= c.learnedSpeed != 0.0;
                     turnsStill |= c.learnedSpeed == 0.0;
                 }
@@ -286,7 +316,7 @@ final class Pilot {
         double biggest = 0.0;
         for (int i = 0; i < n; i++) {
             Control c = controls.get(i);
-            if (c == except || !c.learned) {
+            if (c == except || !use(c)) {
                 continue;
             }
             for (int a = 0; a < Motion.AXES; a++) {
@@ -327,7 +357,9 @@ final class Pilot {
             if (c == except || !c.learned) {
                 continue;
             }
-            if (size[i] <= 1.0E-12) {
+            if (!use(c)) {
+                c.value = 0.0;
+            } else if (size[i] <= 1.0E-12) {
                 c.value *= 0.9; // of no use right now: let it rest
             } else {
                 double next = Math.clamp(settled[i] + change[i] * lead(c), c.min, 1.0);

@@ -2,6 +2,7 @@ package com.reetro.lostinthesky.client;
 
 import com.reetro.lostinthesky.ai.AiControllerBlockEntity;
 import com.reetro.lostinthesky.ai.AiControllerMenu;
+import com.reetro.lostinthesky.ai.AiOrders;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
@@ -76,10 +77,10 @@ public class AiControllerScreen extends AbstractContainerScreen<AiControllerMenu
         int distance = menu.followDistance();
         followButton.active = onShip;
         stayButton.active = onShip;
-        offButton.active = onShip && (menu.mode() != AiControllerBlockEntity.Mode.OFF || menu.learning() > 0);
+        offButton.active = onShip && (menu.mode() != AiOrders.Mode.OFF || menu.learning() > 0);
         learnButton.active = onShip && menu.powered() && menu.linkCount() > 0 && menu.learning() == 0;
-        distanceDown.active = onShip && distance > AiControllerBlockEntity.MIN_DISTANCE;
-        distanceUp.active = onShip && distance < AiControllerBlockEntity.MAX_DISTANCE;
+        distanceDown.active = onShip && distance > AiOrders.MIN_DISTANCE;
+        distanceUp.active = onShip && distance < AiOrders.MAX_DISTANCE;
     }
 
     @Override
@@ -100,7 +101,7 @@ public class AiControllerScreen extends AbstractContainerScreen<AiControllerMenu
         Component linked = Component.translatable("gui.lost_in_the_sky.ai_controller.linked", menu.linkCount());
         graphics.drawCenteredString(font, linked, imageWidth / 2, imageHeight - 26, menu.linkCount() == 0 ? WARN_TEXT : DIM_TEXT);
 
-        boolean on = menu.mode() != AiControllerBlockEntity.Mode.OFF;
+        boolean on = menu.mode() != AiOrders.Mode.OFF;
         Component status;
         int color = WARN_TEXT;
         if (!menu.onShip()) {
