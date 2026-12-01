@@ -138,19 +138,40 @@ Behavior (patrol, spot, fight, retreat, return home):
 
 Order: speed and turning, saved learning + spawning a saved ship, range band + target choice, fixed guns, AI Gunner, then circling, retreat and teams.
 
-### Spikes to run first
-- [ ] `/lits spawnship <structure>` debug command: place a template, assemble it, check it flies when a player takes over. Do burners, propellers and fuel survive? Does placement need a tick before assembly? (Sable's `SubLevelSchematicSerializationContext` may let schematics hold ships directly.)
-- [ ] Do seated mobs move with the ship? Do unseated ones get kicked (`EntitySubLevelUtil.kickEntity`)?
-- [ ] Can ships be assembled and stay loaded ~100 blocks from the player (`SubLevelTicketLoadingSystem`)?
-- [ ] CBC mount on a moving ship: `setYaw`/`setPitch` + fire from a command; load an autocannon and a quick-firing big cannon from code.
+# Idea's
 
-### Suggested order
-1. Ship spawn spike (`/lits spawnship`).
-2. Ship Brain that only holds altitude and flies to a point.
-3. Crew markers + seated crew.
-4. Weapons (autocannons first, then big cannons) and behaviors.
-5. Regions, `sky_faction`, reputation, attack spawner.
+- [ ] Make it so create big cannons can be broken and replaced
+- [ ] Grappling Hook
+- [ ] Ship grappling hook drag other ships towards you
+- [ ] Swappable armor plating
+- [ ] Ice and fire support
+- [ ] Gun System these are the different gun types that will be in the mod
+  - [ ] Flint lock
+  - [ ] Break action
+  - [ ] Semi Auto
+  - [ ] Wonder weapons (Make them powered by emeralds they will act as batters that you will need to charge)
+- [ ] Wonder Bosses - They drop items you use to create wonder weapons
+  - [ ] The worm bosses a giant flying creature that can eat islands - level 1
+  - [ ] Big Dragon Boi - level 2
+  - [ ] Giant whale that shallows your ship, and you fight inside of it - level 3
+  - [ ] Jean Jacket from Nope - Level 4
+- [ ] Air ship bosses that allow you to upgrade your ship
+- [ ] Have upgradeable steam vents to get to new area's
+- [ ] Have the AI be programed in blueprint link system
+- [ ] Island types
+  - [ ] Small island connected by bridges
+- [ ] Invisible brain on hostile ships
+- [ ] Allow players to have a crew (Pay your crew in emeralds)
+  - [ ] Automate tasks for the player 
+- [ ] Faction reputation (This will be dynamic if you have high standing it lower with another faction)
+  - [ ] Factions have quests you do
+  - [ ] Unlock trades with villagers depending on the faction
+- [ ] Random encounters
+- [ ] AI Planes
 
-### Open questions
-- Factions always hostile, or can reputation make some friendly (trading, safe passage)?
-- Crew: existing mobs from the pack, or custom faction mobs and models?
+# Level Progression
+
+- [ ] Level 1 - Overworld (Low sky islands 200 blocks above ground)
+- [ ] Level 2 - 
+- [ ] Level 3 -
+- [ ] Level 4 - Celestial Isles (Aether inspired islands with new ores)
