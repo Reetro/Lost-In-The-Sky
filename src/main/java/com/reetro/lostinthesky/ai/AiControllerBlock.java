@@ -56,6 +56,12 @@ public class AiControllerBlock extends HorizontalKineticBlock implements IBE<AiC
             player.displayClientMessage(Component.translatable("message.lost_in_the_sky.ai_controller.not_on_ship"), true);
             return InteractionResult.CONSUME;
         }
+        ServerPlayer editor = controller.editor();
+        if (editor != null && editor != serverPlayer) {
+            player.displayClientMessage(
+                    Component.translatable("message.lost_in_the_sky.ai_controller.in_use", editor.getDisplayName()), true);
+            return InteractionResult.CONSUME;
+        }
         serverPlayer.openMenu(controller, buf -> buf.writeBlockPos(pos));
         return InteractionResult.CONSUME;
     }

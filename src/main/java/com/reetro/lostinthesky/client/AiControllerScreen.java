@@ -5,13 +5,14 @@ import com.reetro.lostinthesky.ai.AiControllerMenu;
 import com.reetro.lostinthesky.ai.AiOrders;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
 
 /**
  * AI controller orders: Follow me / Stay here / Off, the follow distance, how many thrusters are linked (link them with
- * a wrench) and whether the ship is locked. Drawn with plain fills, no texture.
+ * a wrench) and whether the ship is locked. Opened from the graph editor, sharing its menu. Drawn with plain fills, no texture.
  */
 public class AiControllerScreen extends AbstractContainerScreen<AiControllerMenu> {
     private static final int WIDTH = 220;
@@ -22,6 +23,7 @@ public class AiControllerScreen extends AbstractContainerScreen<AiControllerMenu
     private static final int DIM_TEXT = 0xFF98A2B8;
     private static final int WARN_TEXT = 0xFFFFC65C;
 
+    private final Screen graph;
     private Button followButton;
     private Button stayButton;
     private Button offButton;
@@ -29,8 +31,10 @@ public class AiControllerScreen extends AbstractContainerScreen<AiControllerMenu
     private Button distanceUp;
     private Button learnButton;
 
-    public AiControllerScreen(AiControllerMenu menu, Inventory inventory, Component title) {
+    /** @param graph the graph editor to go back to */
+    public AiControllerScreen(AiControllerMenu menu, Inventory inventory, Component title, Screen graph) {
         super(menu, inventory, title);
+        this.graph = graph;
         imageWidth = WIDTH;
         imageHeight = HEIGHT;
     }
@@ -41,6 +45,8 @@ public class AiControllerScreen extends AbstractContainerScreen<AiControllerMenu
         int x = leftPos + 8;
         int y = topPos + 22;
         int w = WIDTH - 16;
+        addRenderableWidget(Button.builder(Component.translatable("gui.lost_in_the_sky.ai_controller.graph"),
+                b -> minecraft.setScreen(graph)).bounds(leftPos + WIDTH - 52, topPos + 4, 44, 14).build());
         followButton = addRenderableWidget(Button.builder(
                 Component.translatable("gui.lost_in_the_sky.ai_controller.follow"),
                 b -> click(AiControllerBlockEntity.BUTTON_FOLLOW)).bounds(x, y, w, 20).build());

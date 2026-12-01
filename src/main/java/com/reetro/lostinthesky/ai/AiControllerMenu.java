@@ -90,6 +90,11 @@ public class AiControllerMenu extends AbstractContainerMenu {
         return data.get(10) != 0;
     }
 
+    /** Server side: it's this controller's. */
+    boolean isFor(AiControllerBlockEntity other) {
+        return controller == other;
+    }
+
     public BlockPos pos() {
         return pos;
     }
@@ -113,7 +118,7 @@ public class AiControllerMenu extends AbstractContainerMenu {
         if (controller == null) {
             return true;
         }
-        if (controller.isRemoved() || controller.getLevel() != player.level() || !controller.isOnShip()) {
+        if (!player.isAlive() || controller.isRemoved() || controller.getLevel() != player.level() || !controller.isOnShip()) {
             return false;
         }
         // The block lives in Sable's plot far away; measure to where the ship actually is.

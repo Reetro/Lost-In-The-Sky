@@ -162,6 +162,13 @@ public class AiSpeedControllerBlockEntity extends SplitShaftBlockEntity {
         tag.putInt("AiLimit", limit);
     }
 
+    /** What Create's schematics keep: the AI sets the speed, but the limit it had to learn. */
+    @Override
+    public void writeSafe(CompoundTag tag, HolderLookup.Provider registries) {
+        super.writeSafe(tag, registries);
+        tag.putInt("AiLimit", limit);
+    }
+
     @Override
     protected void read(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
         super.read(tag, registries, clientPacket);

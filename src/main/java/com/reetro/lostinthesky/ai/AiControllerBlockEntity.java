@@ -77,6 +77,9 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
         }
     };
 
+    /** It was saved somewhere else, so an order to stay is for wherever it is now. */
+    private boolean moved;
+
     public AiControllerBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state) {
         super(type, pos, state);
     }
@@ -165,6 +168,11 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
     public void tick() {
         super.tick();
         if (level != null && !level.isClientSide()) {
+            if (moved && isOnShip()) {
+                moved = false;
+                brain.orders.moved(vehicle.controllerPosition());
+                setChanged();
+            }
             brain.tick();
         }
     }
@@ -193,6 +201,23 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
 
     // ---------------------------------------------------------------- menu
 
+    /**
+     * Server: whoever has its screen open, as only one player may at a time. Worked out from the open menus rather than
+     * remembered, so it can't stay locked after a crash or a lost connection.
+     */
+    @Nullable
+    ServerPlayer editor() {
+        if (level == null || level.getServer() == null) {
+            return null;
+        }
+        for (ServerPlayer player : level.getServer().getPlayerList().getPlayers()) {
+            if (player.containerMenu instanceof AiControllerMenu menu && menu.isFor(this) && menu.stillValid(player)) {
+                return player;
+            }
+        }
+        return null;
+    }
+
     @Override
     public Component getDisplayName() {
         return Component.translatable("block.lost_in_the_sky.ai_controller");
@@ -211,18 +236,36 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
         super.write(tag, registries, clientPacket);
         vehicle.write(tag, clientPacket);
         if (!clientPacket) {
-            tag.putString("ai_type", brain.type().id().toString());
-            brain.orders.write(tag);
+            writeBrain(tag);
         }
+    }
+
+    /** What Create's schematics keep when they print it. */
+    @Override
+    public void writeSafe(CompoundTag tag, HolderLookup.Provider registries) {
+        super.writeSafe(tag, registries);
+        vehicle.write(tag, false);
+        writeBrain(tag);
+    }
+
+    private void writeBrain(CompoundTag tag) {
+        tag.putString("ai_type", brain.type().id().toString());
+        tag.putLong("saved_at", worldPosition.asLong());
+        if (moved) {
+            tag.putBoolean("moved", true);
+        }
+        brain.orders.write(tag);
     }
 
     @Override
     protected void read(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
         super.read(tag, registries, clientPacket);
-        vehicle.read(tag);
+        vehicle.read(tag, clientPacket);
         if (!clientPacket) {
             brain.setType(AiTypes.byId(tag.getString("ai_type")));
             brain.orders.read(tag);
+            moved = tag.getBoolean("moved")
+                    || tag.contains("saved_at") && tag.getLong("saved_at") != worldPosition.asLong();
         }
     }
 }

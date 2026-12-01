@@ -2,6 +2,7 @@ package com.reetro.lostinthesky.client;
 
 import com.reetro.lostinthesky.LostInTheSky;
 import com.reetro.lostinthesky.ai.AiBlocks;
+import com.reetro.lostinthesky.client.graph.GraphScreen;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -16,7 +17,7 @@ public final class AiClient {
 
     @SubscribeEvent
     public static void onRegisterScreens(RegisterMenuScreensEvent event) {
-        event.register(AiBlocks.AI_CONTROLLER_MENU.get(), AiControllerScreen::new);
+        event.register(AiBlocks.AI_CONTROLLER_MENU.get(), GraphScreen::new);
     }
 
     @SubscribeEvent

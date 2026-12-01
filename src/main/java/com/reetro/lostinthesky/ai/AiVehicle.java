@@ -22,6 +22,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.phys.AABB;
 import org.jetbrains.annotations.Nullable;
@@ -211,7 +212,8 @@ final class AiVehicle {
 
     /** Call first every tick. */
     void update(ServerLevel level) {
-        if (level.getGameTime() % 20 == 0 && controls.keySet().removeIf(pos -> level.isLoaded(pos) && !isControl(pos))) {
+        // Off a ship it may still be being built, controller first.
+        if (isOnShip() && level.getGameTime() % 20 == 0 && controls.keySet().removeIf(pos -> level.isLoaded(pos) && !isControl(pos))) {
             linksChanged();
         }
         subLevel = subLevel();
@@ -223,7 +225,7 @@ final class AiVehicle {
     void sense() {
         list = new ArrayList<>(controls.values());
         motion = new Motion(subLevel.logicalPose().orientation(), velocity, spin);
-        Direction forward = controller.getBlockState().getValue(AiControllerBlock.HORIZONTAL_FACING);
+        Direction forward = facing();
         pilot.setHint(forward.getStepX(), forward.getStepZ());
         pilot.observe(motion, list, TICK);
         if (!needsToLearn()) {
@@ -407,11 +409,21 @@ final class AiVehicle {
 
     // ---------------------------------------------------------------- saving and sync
 
+    private Direction facing() {
+        return controller.getBlockState().getValue(AiControllerBlock.HORIZONTAL_FACING);
+    }
+
+    /**
+     * Links are saved as seen from the controller, along with which way it faced, so a ship that's moved, copied, or
+     * saved to a file and placed again (turned, perhaps) keeps its links and what it learned.
+     */
     void write(CompoundTag tag, boolean clientPacket) {
+        BlockPos origin = controller.getBlockPos();
+        tag.putInt("links_facing", facing().get2DDataValue());
         ListTag list = new ListTag();
         controls.forEach((pos, control) -> {
             CompoundTag entry = new CompoundTag();
-            entry.putLong("pos", pos.asLong());
+            entry.putLong("offset", pos.subtract(origin).asLong());
             entry.putDouble("min", control.min);
             if (!clientPacket && control.learned) {
                 for (int axis = 0; axis < Motion.AXES; axis++) {
@@ -428,7 +440,12 @@ final class AiVehicle {
         tag.put("controls", list);
     }
 
-    void read(CompoundTag tag) {
+    void read(CompoundTag tag, boolean clientPacket) {
+        BlockPos origin = controller.getBlockPos();
+        // The client may not know yet which way it faces, and is never sent anything that has been turned.
+        int turns = clientPacket || !tag.contains("links_facing") ? 0
+                : Math.floorMod(facing().get2DDataValue() - tag.getInt("links_facing"), 4);
+        Rotation rotation = Rotation.values()[turns]; // in order, a quarter turn clockwise each
         controls.clear();
         ListTag list = tag.getList("controls", Tag.TAG_COMPOUND);
         for (int i = 0; i < Math.min(list.size(), MAX_LINKS); i++) {
@@ -440,6 +457,11 @@ final class AiVehicle {
                 for (int axis = 0; axis < Motion.AXES; axis++) {
                     control.effect[axis] = entry.getDouble("effect" + axis);
                 }
+                for (int turn = 0; turn < turns; turn++) {
+                    double x = control.effect[0];
+                    control.effect[0] = -control.effect[2];
+                    control.effect[2] = x;
+                }
                 control.lag = entry.getDouble("lag_seconds");
                 control.learnedSpeed = entry.getDouble("learned_forward_speed");
                 control.slows = entry.getDouble("slows");
@@ -448,7 +470,10 @@ final class AiVehicle {
                 // Saved before brakes were told from steering: learn again.
                 control.learned = control.learnedSpeed == 0.0 || entry.contains("slows");
             }
-            controls.put(BlockPos.of(entry.getLong("pos")), control);
+            // "pos" is from before links were saved relative to the controller.
+            BlockPos pos = entry.contains("offset")
+                    ? origin.offset(BlockPos.of(entry.getLong("offset")).rotate(rotation)) : BlockPos.of(entry.getLong("pos"));
+            controls.put(pos, control);
         }
         outputsOn = true; // whatever they were left at, shutDown() has to be able to clear it
     }
