@@ -20,7 +20,7 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
-import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -104,9 +104,9 @@ final class AiVehicle {
                 (bounds.minY() + bounds.maxY() + 1) * 0.5, (bounds.minZ() + bounds.maxZ() + 1) * 0.5));
     }
 
-    /** They're standing on or riding this vehicle. */
-    boolean carries(Player player) {
-        return subLevel != null && Sable.HELPER.getTrackingOrVehicleSubLevel(player) == subLevel;
+    /** It's standing on or riding this vehicle. */
+    boolean carries(Entity entity) {
+        return subLevel != null && Sable.HELPER.getTrackingOrVehicleSubLevel(entity) == subLevel;
     }
 
     // ---------------------------------------------------------------- state

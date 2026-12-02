@@ -1,11 +1,19 @@
 package com.reetro.lostinthesky.client.graph;
 
 import com.reetro.lostinthesky.LostInTheSky;
+import com.reetro.lostinthesky.ai.AiControllerBlockEntity;
 import com.reetro.lostinthesky.ai.AiControllerMenu;
+import com.reetro.lostinthesky.ai.graph.AiNode;
 import com.reetro.lostinthesky.ai.graph.GraphFormat;
+import com.reetro.lostinthesky.ai.graph.GraphFormatException;
+import com.reetro.lostinthesky.ai.graph.GraphVariable;
+import com.reetro.lostinthesky.network.SaveGraphPayload;
+import net.neoforged.neoforge.network.PacketDistributor;
 import com.reetro.lostinthesky.ai.graph.GraphModel;
-import com.reetro.lostinthesky.client.AiControllerScreen;
-import java.util.HashSet;
+import com.reetro.lostinthesky.ai.graph.NodeKind;
+import com.reetro.lostinthesky.ai.graph.NodeTypes;
+import com.reetro.lostinthesky.ai.graph.WorldRef;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 import net.minecraft.Util;
@@ -16,7 +24,10 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.MenuAccess;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.glfw.GLFW;
 
@@ -33,15 +44,55 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
     /** How long a message stays in the status bar, in milliseconds. */
     private static final long MESSAGE_TIME = 6000L;
     private static final int STATUS_BAR = 14;
-    private static final int BAR = 0xFF262B38;
+    private static final int BAR = 0xE8262B38;
     private static final int BORDER = 0xFF6A7FA8;
     private static final int TEXT = 0xFFE0E6F0;
     private static final int DIM_TEXT = 0xFF98A2B8;
+    private static final int WARN_TEXT = 0xFFFFC65C;
 
     private final AiControllerMenu menu;
-    private final Inventory inventory;
-    private final GraphCanvas canvas = new GraphCanvas(new GraphModel());
-    private final VariablesPanel variables = new VariablesPanel();
+    private final GraphCanvas canvas = new GraphCanvas(new GraphModel(), this::say, this::openPaletteFor,
+            (port, x, y) -> popup = new PortValuePopup(font, port.value(), x, y, width, height, this.worldRefs()));
+    private final VariablesPanel variables = new VariablesPanel(new VariablesPanel.Host() {
+        @Override
+        public GraphModel graph() {
+            return canvas.graph();
+        }
+
+        @Override
+        public void pick(GraphVariable value) {
+            GraphScreen.this.pick(value);
+        }
+
+        @Override
+        public void nearby(GraphVariable value, int screenX, int screenY) {
+            GraphScreen.this.nearby(value, screenX, screenY);
+        }
+
+        @Override
+        public void changed() {
+            canvas.refresh(font);
+        }
+
+        @Override
+        public void say(Component message) {
+            GraphScreen.this.say(message);
+        }
+
+        @Override
+        public void open(Popup opened) {
+            popup = opened;
+        }
+    });
+    private final GraphHistory history = new GraphHistory();
+    /** Its saved graph couldn't be read, so closing mustn't save over it. */
+    private boolean unreadable;
+    @Nullable
+    private byte[] lastSaved;
+    @Nullable
+    private Button onOffButton;
+    @Nullable
+    private Button learnButton;
     private final GraphFiles files;
     @Nullable
     private Popup popup;
@@ -50,12 +101,21 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
     @Nullable
     private Component message;
     private long messageUntil;
-    private final Set<String> openCategories = new HashSet<>();
+    private final Set<NodeKind> openCategories = EnumSet.noneOf(NodeKind.class);
 
     public GraphScreen(AiControllerMenu menu, Inventory inventory, Component title) {
         super(title);
         this.menu = menu;
-        this.inventory = inventory;
+        byte[] saved = menu.savedGraph();
+        if (saved.length > 0) {
+            try {
+                canvas.load(GraphFormat.read(saved));
+            } catch (GraphFormatException e) {
+                // Made with nodes this game doesn't have, perhaps. Don't save over it.
+                unreadable = true;
+                say("problem.saved");
+            }
+        }
         files = new GraphFiles(Minecraft.getInstance().gameDirectory.toPath().resolve(LostInTheSky.MODID).resolve("graphs"));
     }
 
@@ -69,19 +129,132 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
         popup = null;
         addToolbar();
         canvas.setBounds(0, TOOLBAR, canvasRight(), height - STATUS_BAR);
-        variables.setBounds(canvasRight(), TOOLBAR, width, height - STATUS_BAR);
+        variables.setBounds(font, canvasRight(), TOOLBAR, width, height - STATUS_BAR);
         canvas.refresh(font);
+        record();
     }
 
     private void addToolbar() {
         Component file = Component.translatable("gui.lost_in_the_sky.graph.file");
         int left = 8 + font.width(title) + 8;
         addButton(file, left, () -> popup = fileMenu(left));
-        Component orders = Component.translatable("gui.lost_in_the_sky.graph.orders");
+        Component edit = Component.translatable("gui.lost_in_the_sky.graph.edit");
+        int editLeft = left + buttonWidth(file) + BUTTON_GAP;
+        addButton(edit, editLeft, () -> popup = editMenu(editLeft));
+        // Wide enough for either label, so the others don't move when it changes.
+        Component on = Component.translatable("gui.lost_in_the_sky.graph.turn_on");
+        Component off = Component.translatable("gui.lost_in_the_sky.graph.turn_off");
+        Component learn = Component.translatable("gui.lost_in_the_sky.graph.learn");
         Component center = Component.translatable("gui.lost_in_the_sky.graph.center");
-        int ordersLeft = width - BUTTON_GAP - buttonWidth(orders);
-        addButton(orders, ordersLeft, this::openOrders);
-        addButton(center, ordersLeft - BUTTON_GAP - buttonWidth(center), canvas.camera::reset);
+        int onOffWidth = Math.max(buttonWidth(on), buttonWidth(off));
+        int x = width - BUTTON_GAP - onOffWidth;
+        onOffButton = addButton(menu.isOn() ? off : on, x, onOffWidth, () -> click(AiControllerBlockEntity.BUTTON_ON_OFF));
+        x -= BUTTON_GAP + buttonWidth(learn);
+        learnButton = addButton(learn, x, buttonWidth(learn), () -> click(AiControllerBlockEntity.BUTTON_LEARN));
+        x -= BUTTON_GAP + buttonWidth(center);
+        addButton(center, x, buttonWidth(center), canvas.camera::reset);
+        updateButtons();
+    }
+
+    // ---------------------------------------------------------------- world refs
+
+    /** How far away things are listed as nearby, in blocks. */
+    private static final double NEARBY = 32.0;
+    private static final int MAX_NEARBY = 12;
+
+    private WorldRefActions worldRefs() {
+        return new WorldRefActions() {
+            @Override
+            public void pick(GraphVariable value) {
+                GraphScreen.this.pick(value);
+            }
+
+            @Override
+            public void nearby(GraphVariable value, int screenX, int screenY) {
+                GraphScreen.this.nearby(value, screenX, screenY);
+            }
+        };
+    }
+
+    /** Hides the editor until something is right-clicked. Saved first, in case the editor never comes back. */
+    private void pick(GraphVariable value) {
+        popup = null;
+        save();
+        WorldRefPicker.start(this, value);
+    }
+
+    /** What's alive within {@link #NEARBY} blocks, nearest first, whoever is editing at the top. */
+    private void nearby(GraphVariable value, int x, int y) {
+        Player me = minecraft.player;
+        List<DropdownMenu.Item> items = new java.util.ArrayList<>();
+        items.add(new DropdownMenu.Item(Component.translatable("gui.lost_in_the_sky.graph.you", me.getName()),
+                () -> value.setWorldRef(WorldRefPicker.me(me)), false));
+        minecraft.level.getEntitiesOfClass(LivingEntity.class, me.getBoundingBox().inflate(NEARBY),
+                        entity -> entity != me && entity.isAlive() && !entity.isSpectator())
+                .stream().sorted(java.util.Comparator.comparingDouble(entity -> entity.distanceToSqr(me)))
+                .limit(MAX_NEARBY - 1)
+                .forEach(entity -> items.add(new DropdownMenu.Item(Component.translatable("gui.lost_in_the_sky.graph.away",
+                        entity.getName(), Mth.floor(Math.sqrt(entity.distanceToSqr(me)) + 0.5)),
+                        () -> value.setWorldRef(WorldRef.entity(entity.getUUID(), entity.getName().getString())), false)));
+        int menuWidth = items.stream().mapToInt(item -> font.width(item.label()) + 16).max().orElse(0);
+        int menuHeight = items.size() * 14 + 2;
+        popup = new DropdownMenu(font, Math.max(2, Math.min(x, width - menuWidth - 2)),
+                Math.max(2, Math.min(y, height - menuHeight - 2)), items);
+    }
+
+    /** Sent to the controller, as a menu button. */
+    private void click(int button) {
+        minecraft.gameMode.handleInventoryButtonClick(menu.containerId, button);
+    }
+
+    private void updateButtons() {
+        if (onOffButton == null || learnButton == null) {
+            return;
+        }
+        onOffButton.setMessage(Component.translatable("gui.lost_in_the_sky.graph." + (menu.isOn() ? "turn_off" : "turn_on")));
+        onOffButton.active = menu.onShip();
+        learnButton.active = menu.onShip() && menu.powered() && menu.linkCount() > 0 && menu.learning() == 0;
+    }
+
+    /** What the controller is doing, or why it isn't, and whether that's a problem. */
+    private Component status() {
+        String key;
+        Object[] values = {};
+        if (!menu.onShip()) {
+            key = "not_on_ship";
+        } else if (!menu.powered()) {
+            key = "no_power";
+        } else if (menu.learning() > 0) {
+            key = "learning";
+            values = new Object[]{menu.learning(), menu.learnTotal()};
+        } else if (!menu.isOn()) {
+            key = "off";
+        } else if (menu.locked()) {
+            key = "locked";
+        } else if (menu.linkCount() == 0) {
+            key = "no_controls";
+        } else if (!menu.canMove()) {
+            key = "cant_move";
+        } else if (!menu.canTurn()) {
+            key = "cant_turn";
+        } else {
+            key = "on";
+        }
+        return Component.translatable("gui.lost_in_the_sky.graph.status." + key, values);
+    }
+
+    /** As much of it as fits in that width, ending in "..." if it didn't all fit. */
+    private String fit(String text, int width) {
+        if (font.width(text) <= width) {
+            return text;
+        }
+        String dots = "...";
+        return width <= font.width(dots) ? "" : font.plainSubstrByWidth(text, width - font.width(dots)).stripTrailing() + dots;
+    }
+
+    private boolean statusIsProblem() {
+        return !menu.onShip() || !menu.powered() || menu.isOn() && menu.learning() == 0
+                && (menu.locked() || menu.linkCount() == 0 || !menu.canMove() || !menu.canTurn());
     }
 
     private int buttonWidth(Component label) {
@@ -89,7 +262,11 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
     }
 
     private void addButton(Component label, int x, Runnable action) {
-        addRenderableWidget(Button.builder(label, b -> action.run()).bounds(x, BUTTON_GAP, buttonWidth(label), BUTTON_HEIGHT).build());
+        addButton(label, x, buttonWidth(label), action);
+    }
+
+    private Button addButton(Component label, int x, int width, Runnable action) {
+        return addRenderableWidget(Button.builder(label, b -> action.run()).bounds(x, BUTTON_GAP, width, BUTTON_HEIGHT).build());
     }
 
     private DropdownMenu fileMenu(int left) {
@@ -100,32 +277,117 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
                 new DropdownMenu.Item(Component.translatable("gui.lost_in_the_sky.graph.export_file"), this::exportFile, false)));
     }
 
+    private DropdownMenu editMenu(int left) {
+        return new DropdownMenu(font, left, TOOLBAR - 1, List.of(
+                new DropdownMenu.Item(Component.translatable("gui.lost_in_the_sky.graph.undo"), this::undo, false),
+                new DropdownMenu.Item(Component.translatable("gui.lost_in_the_sky.graph.redo"), this::redo, false)));
+    }
+
+    // ---------------------------------------------------------------- undo
+
+    /** Nothing is half done: no window open, no typing, no button held. */
+    private boolean idle() {
+        return popup == null && !variables.hasFocus() && !variables.isPressed() && !minecraft.mouseHandler.isLeftPressed()
+                && !minecraft.mouseHandler.isRightPressed() && !minecraft.mouseHandler.isMiddlePressed();
+    }
+
+    /** Remembers the graph for undo, if it changed. */
+    private void record() {
+        history.record(GraphFormat.write(canvas.graph(), true));
+    }
+
+    private void undo() {
+        record(); // whatever was changed since
+        restore(history.undo(), "nothing_to_undo");
+    }
+
+    private void redo() {
+        record();
+        restore(history.redo(), "nothing_to_redo");
+    }
+
+    private void restore(@Nullable byte[] state, String nothing) {
+        if (state == null) {
+            say(nothing);
+            return;
+        }
+        try {
+            canvas.replaceGraph(GraphFormat.read(state), font);
+            variables.rebuild();
+        } catch (GraphFormatException e) {
+            say("problem.damaged"); // can't happen: it was written by this game
+        }
+    }
+
     private int canvasRight() {
         return width - VariablesPanel.WIDTH;
     }
 
     private void openPalette(double mouseX, double mouseY) {
+        openPaletteFor(mouseX, mouseY, false, added -> {
+        });
+    }
+
+    /**
+     * The palette at the mouse: what's picked goes there (or above there, its bottom at the mouse), and is given to
+     * {@code added}.
+     */
+    private void openPaletteFor(double mouseX, double mouseY, boolean above, java.util.function.Consumer<AiNode> added) {
         popup = new NodePalette(font, openCategories, (int) mouseX, (int) mouseY, 0, TOOLBAR, canvasRight(),
-                height - STATUS_BAR);
+                height - STATUS_BAR, type -> {
+                    AiNode node = addNode(type, canvas.camera.toGraphX(mouseX), canvas.camera.toGraphY(mouseY));
+                    if (node != null) {
+                        if (above) {
+                            canvas.placeAbove(node, canvas.camera.toGraphY(mouseY));
+                        }
+                        added.accept(node);
+                    }
+                });
+    }
+
+    /** Puts a new one there, on the grid. Null if the graph is full. */
+    @Nullable
+    private AiNode addNode(NodeTypes.NodeType type, double x, double y) {
+        AiNode node = type.factory().get();
+        if (canvas.graph().add(node, snap(x), snap(y))) {
+            canvas.refresh(font);
+            return node;
+        }
+        say("full");
+        return null;
+    }
+
+    private static int snap(double position) {
+        return GraphCanvas.snap(position);
     }
 
     // ---------------------------------------------------------------- import and export
 
     private void say(String key, Object... values) {
-        message = Component.translatable("gui.lost_in_the_sky.graph." + key, values);
+        say(Component.translatable("gui.lost_in_the_sky.graph." + key, values));
+    }
+
+    private void say(Component said) {
+        message = said;
         messageUntil = Util.getMillis() + MESSAGE_TIME;
+    }
+
+    /** Shows another graph, and its variables. */
+    private void show(GraphModel graph) {
+        canvas.setGraph(graph, font);
+        variables.rebuild();
     }
 
     private void importCode() {
         popup = new ImportCodeDialog(font, width, height, minecraft.keyboardHandler.getClipboard(), graph -> {
-            canvas.setGraph(graph, font);
+            show(graph);
             say("imported_code");
         });
     }
 
     private void importFile() {
         popup = new ImportFileDialog(font, width, height, files, (name, graph) -> {
-            canvas.setGraph(graph, font);
+            show(graph);
             fileName = name;
             say("imported_file", name);
         });
@@ -144,24 +406,45 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
         });
     }
 
-    /** The menu stays open: the order screen uses the same one. */
-    private void openOrders() {
-        minecraft.setScreen(new AiControllerScreen(menu, inventory, title, this));
-    }
-
     // ---------------------------------------------------------------- closing, as a container screen does
 
     @Override
     public void tick() {
+        updateButtons();
+        if (idle()) {
+            record();
+        }
         if (!minecraft.player.isAlive() || minecraft.player.isRemoved()) {
             minecraft.player.closeContainer();
         }
     }
 
+    /** Sends the graph to the controller, before the menu closes so it's still this player's to save. */
     @Override
     public void onClose() {
+        save();
         minecraft.player.closeContainer();
         super.onClose();
+    }
+
+    /** However it closed: the server closing it, or something else opening. */
+    @Override
+    public void removed() {
+        save();
+        super.removed();
+    }
+
+    /** Sends it, unless it's the same as last time (closing calls this twice). */
+    private void save() {
+        if (unreadable) {
+            return;
+        }
+        byte[] bytes = GraphFormat.write(canvas.graph(), true);
+        if (java.util.Arrays.equals(bytes, lastSaved)) {
+            return;
+        }
+        lastSaved = bytes;
+        PacketDistributor.sendToServer(new SaveGraphPayload(menu.pos(), bytes));
     }
 
     @Override
@@ -171,11 +454,19 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
 
     // ---------------------------------------------------------------- drawing
 
+    /** The hotbar, crosshair and chat would show through the canvas. Registered in {@code AiClient}. */
+    public static void hideHud(RenderGuiEvent.Pre event) {
+        if (Minecraft.getInstance().screen instanceof GraphScreen) {
+            event.setCanceled(true);
+        }
+    }
+
     /** Instead of the blurred world. */
     @Override
     public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        canvas.setMouse(popup == null ? mouseX : -1, popup == null ? mouseY : -1);
         canvas.render(graphics, font);
-        variables.render(graphics, font, popup == null ? mouseX : -1, popup == null ? mouseY : -1);
+        variables.render(graphics, popup == null ? mouseX : -1, popup == null ? mouseY : -1, partialTick);
         graphics.fill(0, 0, width, TOOLBAR, BAR);
         graphics.fill(0, TOOLBAR - 1, width, TOOLBAR, BORDER);
         graphics.drawString(font, title, 8, 8, TEXT, false);
@@ -183,19 +474,23 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
         int barTop = height - STATUS_BAR;
         graphics.fill(0, barTop, width, height, BAR);
         graphics.fill(0, barTop, width, barTop + 1, BORDER);
-        if (message != null && Util.getMillis() < messageUntil) {
-            graphics.drawString(font, message, 8, barTop + 4, TEXT, false);
-        } else {
-            graphics.drawString(font, Component.translatable("gui.lost_in_the_sky.graph.hint"), 8, barTop + 4, DIM_TEXT, false);
-        }
         Component zoom = Component.translatable("gui.lost_in_the_sky.graph.zoom", Mth.floor(canvas.camera.zoom() * 100.0 + 0.5));
-        graphics.drawString(font, zoom, width - 8 - font.width(zoom), barTop + 4, DIM_TEXT, false);
+        int zoomLeft = width - 8 - font.width(zoom);
+        graphics.drawString(font, zoom, zoomLeft, barTop + 4, DIM_TEXT, false);
+        Component status = status();
+        int statusLeft = zoomLeft - 12 - font.width(status);
+        // A message, while there is one, gets what's left, cut short with "..." if it has to be.
+        if (message != null && Util.getMillis() < messageUntil) {
+            graphics.drawString(font, fit(message.getString(), statusLeft - 12 - 8), 8, barTop + 4, TEXT, false);
+        }
+        graphics.drawString(font, status, statusLeft, barTop + 4, statusIsProblem() ? WARN_TEXT : DIM_TEXT, false);
     }
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         boolean open = popup != null;
         super.render(graphics, open ? -1 : mouseX, open ? -1 : mouseY, partialTick);
+        variables.renderDrag(graphics);
         if (open) {
             popup.render(graphics, font, mouseX, mouseY, partialTick);
         }
@@ -225,17 +520,31 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
             setFocused(null); // or Space and Enter would press the button again
             return true;
         }
-        return canvas.mouseClicked(mouseX, mouseY, button);
+        return variables.mouseClicked(mouseX, mouseY, button) || canvas.mouseClicked(mouseX, mouseY, button);
     }
 
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
-        return canvas.mouseDragged(button, dragX, dragY) || super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
+        if (variables.isPressed()) {
+            variables.mouseDragged(mouseX, mouseY);
+            return true;
+        }
+        return canvas.mouseDragged(button, mouseX, mouseY, dragX, dragY) || super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
     }
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
-        if (canvas.mouseReleased(button)) {
+        if (variables.isPressed() && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            int dropped = variables.release();
+            if (dropped >= 0 && canvas.contains(mouseX, mouseY)) {
+                if (canvas.graph().addVariableNode(dropped, snap(canvas.camera.toGraphX(mouseX)), snap(canvas.camera.toGraphY(mouseY))) == null) {
+                    say("full");
+                }
+                canvas.refresh(font);
+            }
+            return true;
+        }
+        if (canvas.mouseReleased(button, mouseX, mouseY)) {
             if (canvas.contains(mouseX, mouseY)) {
                 openPalette(mouseX, mouseY);
             }
@@ -262,7 +571,27 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
             }
             return true;
         }
+        if (variables.hasFocus()) {
+            return variables.keyPressed(key, scanCode, modifiers);
+        }
         if (super.keyPressed(key, scanCode, modifiers)) {
+            return true;
+        }
+        // From the key press itself: Cmd on a Mac.
+        boolean control = (modifiers & (Minecraft.ON_OSX ? GLFW.GLFW_MOD_SUPER : GLFW.GLFW_MOD_CONTROL)) != 0;
+        boolean shift = (modifiers & GLFW.GLFW_MOD_SHIFT) != 0;
+        if (control && (key == GLFW.GLFW_KEY_Y || key == GLFW.GLFW_KEY_Z && shift)) {
+            redo();
+            return true;
+        }
+        if (control && key == GLFW.GLFW_KEY_Z) {
+            undo();
+            return true;
+        }
+        if (key == GLFW.GLFW_KEY_DELETE || key == GLFW.GLFW_KEY_BACKSPACE) {
+            if (canvas.deleteSelected()) {
+                canvas.refresh(font);
+            }
             return true;
         }
         if (key == GLFW.GLFW_KEY_HOME) {
@@ -278,6 +607,6 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
             popup.charTyped(character, modifiers);
             return true;
         }
-        return super.charTyped(character, modifiers);
+        return variables.charTyped(character, modifiers) || super.charTyped(character, modifiers);
     }
 }

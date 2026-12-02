@@ -4,6 +4,7 @@ import com.reetro.lostinthesky.LostInTheSky;
 import com.reetro.lostinthesky.client.AiLinkClient;
 import com.reetro.lostinthesky.client.AiPathClient;
 import com.reetro.lostinthesky.network.AiLinkModePayload;
+import com.reetro.lostinthesky.network.SaveGraphPayload;
 import com.reetro.lostinthesky.network.AiPathPayload;
 import com.simibubi.create.api.stress.BlockStressValues;
 import net.minecraft.core.registries.Registries;
@@ -106,6 +107,7 @@ public final class AiBlocks {
     private static final double CONTROLLER_STRESS = 4.0;
 
     public static void register(IEventBus modEventBus) {
+        NodeScanner.register(modEventBus);
         // Worlds from before the rename.
         ResourceLocation oldId = ResourceLocation.fromNamespaceAndPath(LostInTheSky.MODID, "ship_brain");
         ResourceLocation newId = ResourceLocation.fromNamespaceAndPath(LostInTheSky.MODID, "ai_controller");
@@ -130,6 +132,7 @@ public final class AiBlocks {
         var registrar = event.registrar("1");
         registrar.playToClient(AiPathPayload.TYPE, AiPathPayload.STREAM_CODEC,
                 (payload, context) -> AiPathClient.handle(payload));
+        registrar.playToServer(SaveGraphPayload.TYPE, SaveGraphPayload.STREAM_CODEC, GraphSaving::handle);
         registrar.playToClient(AiLinkModePayload.TYPE, AiLinkModePayload.STREAM_CODEC,
                 // Only ever runs on the client; the class reference is resolved lazily.
                 (payload, context) -> AiLinkClient.handle(payload));

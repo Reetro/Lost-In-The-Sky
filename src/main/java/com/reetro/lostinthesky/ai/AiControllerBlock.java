@@ -15,8 +15,8 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 
 /**
- * Put it on a Sable physics object, turn the shaft at its front, link it some controls and right-click it to give it
- * orders. The side that takes power is the vehicle's front. It faces the player who places the block.
+ * Put it on a Sable physics object, turn the shaft at its front, link it some controls and right-click it to open
+ * its graph editor. The side that takes power is the vehicle's front. It faces the player who places the block.
  */
 public class AiControllerBlock extends HorizontalKineticBlock implements IBE<AiControllerBlockEntity> {
     public AiControllerBlock(Properties properties) {
@@ -62,7 +62,10 @@ public class AiControllerBlock extends HorizontalKineticBlock implements IBE<AiC
                     Component.translatable("message.lost_in_the_sky.ai_controller.in_use", editor.getDisplayName()), true);
             return InteractionResult.CONSUME;
         }
-        serverPlayer.openMenu(controller, buf -> buf.writeBlockPos(pos));
+        serverPlayer.openMenu(controller, buf -> {
+            buf.writeBlockPos(pos);
+            buf.writeByteArray(controller.graph());
+        });
         return InteractionResult.CONSUME;
     }
 }

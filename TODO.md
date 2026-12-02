@@ -203,20 +203,25 @@ Goal: right-click an AI Controller to open a node editor and program its AI as a
 2. [ ] Canvas. Done when a hardcoded Companion graph displays properly.
    - [x] Grid, pan, zoom, opened by right-clicking the controller.
    - [x] The root node, in every graph.
-   - [x] Variables panel and node palette with placeholder names (`Placeholders`, to be removed).
+   - [x] Variables panel (empty until there are variables).
+   - [x] Node palette with the real nodes, which adds them. So far only Hold Still.
+   - [x] Variables: `GraphVariable` array, 5 types, a control for each in the panel, dragged onto the canvas as variable nodes, wired into variable ports.
+   - [x] Follow node, with a World Ref port.
    - [ ] Other nodes, tree wires and data wires.
-3. [ ] Select, drag, connect, delete, searchable right-click add menu. Every edit is a command object (`MoveNode`, `Connect`, `SetParam`). Done when Companion can be built from empty.
+3. [ ] Select, drag, connect, delete, (all done: select, box select of nodes and wires, drag, both kinds of wiring, delete) searchable right-click add menu. Every edit is a command object (`MoveNode`, `Connect`, `SetParam`). Done when Companion can be built from empty.
 4. [ ] Side panel, variables, data wires and logic nodes, decorators, errors.
-5. [ ] Undo/redo.
+5. [x] Undo/redo (Ctrl+Z, Ctrl+Y, Edit menu; 100 steps).
 6. [ ] Sharing.
    - [x] Import Code, Import File, Export Code and Export File in a File menu on the toolbar, with a first `.skyai` format (node types and positions).
-   - [ ] Params, wires, variables and custom nodes in the format; keep unknown nodes instead of refusing them.
+   - [x] Variables, variable nodes and port wires in the format (version 2).
+   - [x] The tree in the format (version 3).
+   - [ ] Params, data wires and custom nodes in the format; keep unknown nodes instead of refusing them.
    - [ ] Preview, Add to Graph, undoing an import, dropping a file on the window, copy/paste of nodes.
-7. [ ] Execution engine, Apply to controller, saved on the block, old ships upgraded. Done when a ship flies from a graph and survives a schematic.
+7. [ ] Execution engine, Apply to controller, saved on the block (done: saved on closing the editor), old ships upgraded. Done when a ship flies from a graph and survives a schematic.
 8. [ ] Live highlighting (nodes and values on wires), auto-layout, Collapse to Custom Node.
 9. [ ] More nodes: patrol, targeting, combat (feeds hostile ships).
 
-The order screen stays, as the Orders button, until step 7, and is then removed: Learn Controls, On/Off and the status move to the toolbar. New controllers then start with only a Root and hold still. Old controllers with a Follow or Stay order get a graph that does the same. Keep steps 2-4 basic: the editor is the biggest part and the easiest to let grow.
+Done early (2026-12-01): the order screen and coded Follow/Stay are gone; Learn Controls, Turn On/Off and the status are on the toolbar. Controllers that are on hold still until graphs run. Old ones with a Follow or Stay order are just on. Keep steps 2-4 basic: the editor is the biggest part and the easiest to let grow.
 
 ## The graph language
 Two kinds of wire, never mixed:
@@ -230,6 +235,8 @@ The tree stays the only thing that runs. Logic nodes never run by themselves: th
 - [ ] Decorators, attached to a node: If, Invert, Cooldown, Repeat, Time Limit.
 - [ ] Tasks: Go To, Follow Player, Stay Here, Hold Still, Wait, Set Variable, Find Player, Emit Redstone. Follow Player and Stay Here are one node each, so what the order buttons did stays easy.
 - [ ] Logic nodes (data wires only): Get Variable, Compare, And/Or/Not, Add/Subtract/Multiply/Divide, Min/Max/Clamp, Random, Select (A or B), Distance, Make/Break Position, Is Set. Sensors: Ship Position, Ship Speed, Owner, Nearest Player.
+- [x] World Ref: Pick (right-click it in the world) and Nearby (a list, you first).
+- [ ] World Ref: ones worked out while running (nearest player, the ship's owner), as nodes.
 - [ ] Variables (blackboard): number, yes/no, position, entity. A param is an input pin: a fixed value until a data wire or a variable is put into it. Dragging a variable onto the canvas makes a Get or Set node.
 - No Services at first.
 
@@ -248,7 +255,9 @@ The tree stays the only thing that runs. Logic nodes never run by themselves: th
   NODES.register("go_to", GoToNode::new);
   ```
 - [ ] Declared params generate the look, settings, saving, networking and validation, so a new node needs no GUI code.
-- [ ] A NeoForge registry, so other mods can add nodes. Nodes from missing mods show as "unknown" and keep their data.
+- [x] Every class inheriting from `AiNode` is found by itself (`NodeScanner`), other mods' too, and is in the palette.
+- [x] `AiNode#execute` is a node's logic, called by the execution engine (`run`, `stop`). The engine itself is step 7.
+- [ ] Nodes from missing mods show as "unknown" and keep their data.
 - [ ] Node and param IDs are saved in graphs: fix them early and never rename them.
 
 ## Editor

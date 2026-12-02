@@ -1,5 +1,7 @@
 package com.reetro.lostinthesky.ai;
 
+import com.reetro.lostinthesky.ai.graph.GraphFormat;
+import com.reetro.lostinthesky.ai.graph.GraphFormatException;
 import com.simibubi.create.content.kinetics.base.KineticBlockEntity;
 import com.simibubi.create.infrastructure.config.AllConfigs;
 import dev.ryanhcode.sable.api.block.BlockEntitySubLevelActor;
@@ -24,19 +26,14 @@ import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * Drives whatever it's built into. This is only the block: {@link AiBrain} decides what to do, by its {@link AiType}'s
- * behavior tree and its {@link AiOrders}, and {@link AiVehicle} does it, with the controls linked to it
- * ({@link AiRedstoneEmitterBlock}s and {@link AiSpeedControllerBlockEntity}s). Needs rotation at its front to run;
- * without it, or off, its controls go to zero.
+ * Drives whatever it's built into. This is only the block: {@link AiBrain} runs it, by its graph, and {@link AiVehicle}
+ * does it, with the controls linked to it ({@link AiRedstoneEmitterBlock}s and {@link AiSpeedControllerBlockEntity}s).
+ * Needs rotation at its front to run; without it, or off, its controls go to zero.
  */
 public class AiControllerBlockEntity extends KineticBlockEntity implements BlockEntitySubLevelActor, MenuProvider {
     // Menu button ids (see AiControllerMenu#clickMenuButton).
-    public static final int BUTTON_OFF = 0;
-    public static final int BUTTON_FOLLOW = 1;
-    public static final int BUTTON_STAY = 2;
-    public static final int BUTTON_DISTANCE_DOWN = 3;
-    public static final int BUTTON_DISTANCE_UP = 4;
-    public static final int BUTTON_LEARN = 5;
+    public static final int BUTTON_ON_OFF = 0;
+    public static final int BUTTON_LEARN = 1;
 
     /** However slowly its shaft turns. Any slower and it would hardly get anywhere. */
     private static final double MIN_TOP_SPEED = 0.5;
@@ -52,17 +49,16 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
         @Override
         public int get(int index) {
             return switch (index) {
-                case 0 -> brain.orders.mode().ordinal();
-                case 1 -> brain.orders.followDistance();
-                case 2 -> isOnShip() ? 1 : 0;
-                case 3 -> vehicle.links().size();
-                case 4 -> vehicle.locked() ? 1 : 0;
-                case 5 -> vehicle.canTurn() ? 1 : 0;
-                case 6 -> brain.isOn() && vehicle.noWay() ? 1 : 0;
-                case 7 -> isPowered() ? 1 : 0;
-                case 8 -> vehicle.learning() ? vehicle.learned() : 0;
-                case 9 -> vehicle.learnTotal();
-                case 10 -> vehicle.canMove() ? 1 : 0;
+                case 0 -> brain.isOn() ? 1 : 0;
+                case 1 -> isOnShip() ? 1 : 0;
+                case 2 -> vehicle.links().size();
+                case 3 -> vehicle.locked() ? 1 : 0;
+                case 4 -> vehicle.canTurn() ? 1 : 0;
+                case 5 -> brain.isOn() && vehicle.noWay() ? 1 : 0;
+                case 6 -> isPowered() ? 1 : 0;
+                case 7 -> vehicle.learning() ? vehicle.learned() : 0;
+                case 8 -> vehicle.learnTotal();
+                case 9 -> vehicle.canMove() ? 1 : 0;
                 default -> 0;
             };
         }
@@ -77,8 +73,8 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
         }
     };
 
-    /** It was saved somewhere else, so an order to stay is for wherever it is now. */
-    private boolean moved;
+    /** Its graph, as {@link GraphFormat} bytes (world refs kept); empty if it has none. Only the server has it. */
+    private byte[] graph = new byte[0];
 
     public AiControllerBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state) {
         super(type, pos, state);
@@ -120,32 +116,38 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
         return vehicle.toggleLink(pos);
     }
 
-    // ---------------------------------------------------------------- orders
+    // ---------------------------------------------------------------- the graph
 
-    public AiType aiType() {
-        return brain.type();
+    /** Its graph as {@link GraphFormat} bytes, empty if it has none. */
+    byte[] graph() {
+        return graph.clone();
     }
 
-    /** Makes it a different kind of AI. */
-    public void setAiType(AiType type) {
-        brain.setType(type);
-        vehicle.forgetRoute();
+    /** False, and nothing changed, if these can't be read as a graph. */
+    boolean setGraph(byte[] bytes) {
+        try {
+            GraphFormat.read(bytes);
+        } catch (GraphFormatException e) {
+            return false;
+        }
+        graph = bytes.clone();
         setChanged();
+        return true;
     }
+
+    // ---------------------------------------------------------------- the editor's buttons
 
     void handleButton(ServerPlayer player, int id) {
         if (!isOnShip()) {
             return;
         }
         switch (id) {
-            case BUTTON_OFF -> {
-                brain.orders.off();
-                vehicle.cancelLearning();
+            case BUTTON_ON_OFF -> {
+                brain.setEnabled(!brain.isOn());
+                if (!brain.isOn()) {
+                    vehicle.cancelLearning();
+                }
             }
-            case BUTTON_FOLLOW -> brain.orders.follow(player.getUUID());
-            case BUTTON_STAY -> brain.orders.stay(vehicle.controllerPosition());
-            case BUTTON_DISTANCE_DOWN -> brain.orders.changeDistance(-AiOrders.DISTANCE_STEP);
-            case BUTTON_DISTANCE_UP -> brain.orders.changeDistance(AiOrders.DISTANCE_STEP);
             case BUTTON_LEARN -> vehicle.startLearning();
             default -> {
                 return;
@@ -168,11 +170,6 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
     public void tick() {
         super.tick();
         if (level != null && !level.isClientSide()) {
-            if (moved && isOnShip()) {
-                moved = false;
-                brain.orders.moved(vehicle.controllerPosition());
-                setChanged();
-            }
             brain.tick();
         }
     }
@@ -249,12 +246,10 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
     }
 
     private void writeBrain(CompoundTag tag) {
-        tag.putString("ai_type", brain.type().id().toString());
-        tag.putLong("saved_at", worldPosition.asLong());
-        if (moved) {
-            tag.putBoolean("moved", true);
+        tag.putBoolean("enabled", brain.isOn());
+        if (graph.length > 0) {
+            tag.putByteArray("graph", graph);
         }
-        brain.orders.write(tag);
     }
 
     @Override
@@ -262,10 +257,11 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
         super.read(tag, registries, clientPacket);
         vehicle.read(tag, clientPacket);
         if (!clientPacket) {
-            brain.setType(AiTypes.byId(tag.getString("ai_type")));
-            brain.orders.read(tag);
-            moved = tag.getBoolean("moved")
-                    || tag.contains("saved_at") && tag.getLong("saved_at") != worldPosition.asLong();
+            byte[] saved = tag.getByteArray("graph");
+            graph = saved.length <= GraphFormat.MAX_BYTES ? saved : new byte[0];
+            // Before graphs it had orders, and was on unless it was told Off.
+            brain.setEnabled(tag.contains("enabled") ? tag.getBoolean("enabled")
+                    : tag.contains("mode") && !tag.getString("mode").equals("OFF"));
         }
     }
 }

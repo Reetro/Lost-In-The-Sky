@@ -1,9 +1,13 @@
 package com.reetro.lostinthesky.client.graph;
 
+import com.reetro.lostinthesky.ai.graph.NodeKind;
+import com.reetro.lostinthesky.ai.graph.NodeTypes;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Consumer;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
@@ -14,8 +18,9 @@ import net.minecraft.network.chat.Component;
  * Clicking a category opens or closes it. Searching shows whatever is found, in closed ones too.
  */
 final class NodePalette implements Popup {
-    private static final int WIDTH = 130;
-    private static final int HEIGHT = 190;
+    private static final int WIDTH = 110;
+    /** At most: it's only as tall as what's in it. */
+    private static final int HEIGHT = 150;
     private static final int ROW = 12;
     private static final int PADDING = 4;
     private static final int SEARCH = 16;
@@ -28,28 +33,44 @@ final class NodePalette implements Popup {
     private static final int TEXT = 0xFFE0E6F0;
     private static final int DIM_TEXT = 0xFF98A2B8;
 
+    private record Entry(NodeTypes.NodeType type, String title) {
+    }
+
     /** @param node null: the category's heading */
-    private record Row(Placeholders.Category category, String node) {
+    private record Row(NodeKind kind, Entry node) {
     }
 
     private final ScrollList list = new ScrollList(ROW);
+    private final List<Entry> entries;
     private final List<Row> rows = new ArrayList<>();
-    /** Names of the categories that are open. Belongs to the editor, so it's remembered. */
-    private final Set<String> open;
+    /** The categories that are open. Belongs to the editor, so it's remembered. */
+    private final Set<NodeKind> open;
+    private final Consumer<NodeTypes.NodeType> picked;
     private final EditBox search;
     private final int left;
     private final int top;
     private final int right;
-    private final int bottom;
+    /** Where it ends: moves with how many rows there are, never past {@link #maxBottom}. */
+    private int bottom;
+    private final int maxBottom;
 
-    /** Opens at the mouse, or as near as it can and still be between these. */
-    NodePalette(Font font, Set<String> open, int mouseX, int mouseY, int minX, int minY, int maxX, int maxY) {
+    /**
+     * Opens at the mouse, or as near as it can and still be between these.
+     *
+     * @param picked gets the node that was picked
+     */
+    NodePalette(Font font, Set<NodeKind> open, int mouseX, int mouseY, int minX, int minY, int maxX, int maxY,
+                Consumer<NodeTypes.NodeType> picked) {
         this.open = open;
+        this.picked = picked;
+        entries = NodeTypes.all().stream().map(type -> new Entry(type, NodeText.title(type.type()).getString()))
+                .sorted(Comparator.comparing(Entry::title, String.CASE_INSENSITIVE_ORDER)).toList();
         int height = Math.min(HEIGHT, maxY - minY);
         left = Math.max(minX, Math.min(mouseX, maxX - WIDTH));
         top = Math.max(minY, Math.min(mouseY, maxY - height));
         right = left + WIDTH;
-        bottom = top + height;
+        maxBottom = top + height;
+        bottom = maxBottom;
         Component hint = Component.translatable("gui.lost_in_the_sky.graph.search");
         search = new EditBox(font, left + PADDING + 3, top + PADDING + 4, WIDTH - PADDING * 2 - 6, 10, hint);
         search.setBordered(false);
@@ -67,24 +88,31 @@ final class NodePalette implements Popup {
         return !search.getValue().isBlank();
     }
 
-    private boolean isOpen(Placeholders.Category category) {
-        return searching() || open.contains(category.name());
+    private boolean isOpen(NodeKind kind) {
+        return searching() || open.contains(kind);
     }
 
     private void filter() {
         String wanted = search.getValue().strip().toLowerCase(Locale.ROOT);
         rows.clear();
-        for (Placeholders.Category category : Placeholders.NODES) {
-            List<String> found = category.nodes().stream()
-                    .filter(node -> node.toLowerCase(Locale.ROOT).contains(wanted)).toList();
+        for (NodeKind kind : NodeKind.values()) {
+            if (!kind.listed()) {
+                continue;
+            }
+            List<Entry> found = entries.stream().filter(node -> node.type().kind() == kind
+                    && node.title().toLowerCase(Locale.ROOT).contains(wanted)).toList();
             if (!found.isEmpty()) {
-                rows.add(new Row(category, null));
-                if (isOpen(category)) {
-                    found.forEach(node -> rows.add(new Row(category, node)));
+                rows.add(new Row(kind, null));
+                if (isOpen(kind)) {
+                    found.forEach(node -> rows.add(new Row(kind, node)));
                 }
             }
         }
         list.setRows(rows.size());
+        // As tall as its rows, or a line for "nothing found", and no taller than it may be.
+        int listTop = top + PADDING * 2 + SEARCH;
+        bottom = Math.min(maxBottom, listTop + Math.max(1, rows.size()) * ROW + PADDING);
+        list.setBounds(left + 1, listTop, right - 1, bottom - 1);
     }
 
     @Override
@@ -118,12 +146,12 @@ final class NodePalette implements Popup {
                 graphics.fill(x, y, rowRight, y + ROW, HOVER);
             }
             if (heading) {
-                drawArrow(graphics, x + PADDING, y + 3, isOpen(row.category()));
-                graphics.drawString(font, row.category().name(), x + PADDING + 10, y + 2, DIM_TEXT, false);
+                drawArrow(graphics, x + PADDING, y + 3, isOpen(row.kind()));
+                graphics.drawString(font, NodeText.category(row.kind()), x + PADDING + 10, y + 2, DIM_TEXT, false);
                 return;
             }
-            graphics.fill(x + PADDING + 10, y + 3, x + PADDING + 13, y + 9, row.category().color());
-            graphics.drawString(font, row.node(), x + PADDING + 18, y + 2, TEXT, false);
+            graphics.fill(x + PADDING + 10, y + 3, x + PADDING + 13, y + 9, NodeText.color(row.kind()));
+            graphics.drawString(font, row.node().title(), x + PADDING + 18, y + 2, TEXT, false);
         });
     }
 
@@ -145,12 +173,12 @@ final class NodePalette implements Popup {
         if (row >= 0) {
             Row clicked = rows.get(row);
             if (clicked.node() != null) {
+                picked.accept(clicked.node().type());
                 return true;
             }
             if (!searching()) {
-                String name = clicked.category().name();
-                if (!open.remove(name)) {
-                    open.add(name);
+                if (!open.remove(clicked.kind())) {
+                    open.add(clicked.kind());
                 }
                 filter();
             }
