@@ -2,10 +2,12 @@ package com.reetro.lostinthesky.ai.graph;
 
 /** What part a node plays in the tree; decides its color and where it can be connected. */
 public enum NodeKind {
-    /** Where the tree starts. Nothing runs it, and it runs one child. */
+    /** Where the tree starts. Runs its children left to right, then starts over. */
     ROOT(false, true, false),
-    /** Does something. */
-    TASK(true, true, true),
+    /** Decides which of its children run, and in what order ({@code CompositeNode}). */
+    COMPOSITE(true, true, true),
+    /** Does something. Nothing goes under it. */
+    TASK(true, false, true),
     /** Stands for a variable ({@code VariableNode}); made by dragging one onto the canvas. */
     VARIABLE(false, false, false);
 

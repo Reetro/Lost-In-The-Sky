@@ -350,7 +350,13 @@ public final class GraphFormat {
                 int child = reader.number();
                 int parent = reader.number();
                 if (child < 0 || child >= list.size() || parent < 0 || parent >= list.size()
-                        || graph.parent(list.get(child)) != null || graph.connect(list.get(parent), list.get(child)) != null) {
+                        || graph.parent(list.get(child)) != null) {
+                    throw damaged("bad link");
+                }
+                GraphModel.TreeProblem problem = graph.connect(list.get(parent), list.get(child));
+                // Tasks used to have children: those are left unwired. Anything else is damage.
+                if (problem != null && !(problem == GraphModel.TreeProblem.NO_PIN
+                        && list.get(parent).kind() == NodeKind.TASK && list.get(child).kind().hasParent())) {
                     throw damaged("bad link");
                 }
             }

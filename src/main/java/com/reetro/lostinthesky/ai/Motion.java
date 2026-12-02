@@ -19,6 +19,8 @@ final class Motion {
     final double sin;
     /** 1 upright, 0 on its side. */
     final double upright;
+    /** Resting on something: blocks right under it. The ground holds it up and grips it. */
+    boolean onGround;
 
     Motion(Quaterniondc orientation, Vector3dc velocity, Vector3dc spin) {
         Vector3d x = orientation.transform(new Vector3d(1.0, 0.0, 0.0));

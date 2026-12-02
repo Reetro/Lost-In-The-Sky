@@ -18,6 +18,8 @@ public abstract class AiNode {
     /** The node above it in the tree, set by {@link GraphModel}. */
     @org.jetbrains.annotations.Nullable
     AiNode parent;
+    /** The nodes under it, left to right, as the running graph has them ({@link GraphRunner#load}). */
+    List<AiNode> children = List.of();
     private int x;
     private int y;
     private boolean running;

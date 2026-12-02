@@ -40,6 +40,7 @@ final class NodeText {
     static int color(NodeKind kind) {
         return switch (kind) {
             case ROOT -> 0xFF2F7D4A;
+            case COMPOSITE -> 0xFF5E6672;
             case TASK -> 0xFF8A4FBF;
             case VARIABLE -> 0xFF7C8598;
         };

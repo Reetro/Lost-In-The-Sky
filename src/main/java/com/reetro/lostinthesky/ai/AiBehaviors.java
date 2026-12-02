@@ -19,13 +19,15 @@ final class AiBehaviors {
                 when(brain -> !brain.canRun(), always(AiBehaviors::shutDown)),
                 when(brain -> brain.vehicle.locked(), always(AiBehaviors::leaveAlone)),
                 sequence(once(brain -> brain.vehicle.sense()), selector(
-                        when(brain -> brain.vehicle.needsToLearn(), always(AiBehaviors::learn)),
-                        when(brain -> !brain.vehicle.hasControls(),
-                                sequence(once(brain -> brain.explain("no_controls")), waitHere())),
+                        when(brain -> !brain.vehicle.hasControls(), sequence(once(brain -> {
+                            brain.explain("no_controls");
+                            brain.stopGraph();
+                        }), waitHere())),
                         task)));
     }
 
     private static void shutDown(AiBrain brain) {
+        brain.stopGraph();
         if (brain.vehicle.isOnShip() && brain.isOn()) {
             brain.explain("no_power");
         }
@@ -33,18 +35,17 @@ final class AiBehaviors {
     }
 
     private static void leaveAlone(AiBrain brain) {
+        brain.stopGraph();
         brain.explain("locked");
         brain.vehicle.leaveAlone();
     }
 
-    private static void learn(AiBrain brain) {
-        brain.explain("learning", brain.vehicle.learned(), brain.vehicle.learnTotal());
-        if (brain.vehicle.learn()) {
-            brain.changed();
-        }
-    }
-
     // ---------------------------------------------------------------- things to do
+
+    /** Runs the controller's graph. */
+    static Behavior<AiBrain> runGraph() {
+        return always(AiBrain::runGraph);
+    }
 
     /** Stops where it is and stays up. */
     static Behavior<AiBrain> waitHere() {

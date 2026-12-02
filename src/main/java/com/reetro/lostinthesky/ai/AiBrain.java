@@ -1,6 +1,7 @@
 package com.reetro.lostinthesky.ai;
 
 import com.reetro.lostinthesky.ai.graph.AiContext;
+import com.reetro.lostinthesky.ai.graph.GraphRunner;
 import com.reetro.lostinthesky.ai.graph.GraphVariable;
 import com.reetro.lostinthesky.ai.graph.WorldRef;
 import com.reetro.lostinthesky.ai.tree.Behavior;
@@ -16,13 +17,16 @@ import org.joml.Vector3dc;
 
 /**
  * Runs a controller, and is what graph nodes get to work with ({@link AiContext}). Decides nothing itself: what it does
- * is up to its graph, which the execution engine (not built yet) will run in {@link AiBehaviors#root}'s place for the
- * task. Until then a controller that's on only holds still.
+ * is up to its graph, run by the controller's {@link GraphRunner} as {@link AiBehaviors#root}'s task. On any tick the
+ * graph doesn't drive the vehicle (no graph, nothing under the root, or a node that doesn't move it) it holds still, so
+ * the controls never stay where they were and carry it off.
  */
 public final class AiBrain implements AiContext {
     private final AiControllerBlockEntity controller;
     final AiVehicle vehicle;
-    private final Behavior<AiBrain> root = AiBehaviors.root(AiBehaviors.waitHere());
+    private final Behavior<AiBrain> root = AiBehaviors.root(AiBehaviors.runGraph());
+    /** Something drove the vehicle this tick. */
+    private boolean drove;
     /** Switched on with the editor's On/Off button. */
     private boolean enabled;
 
@@ -47,7 +51,7 @@ public final class AiBrain implements AiContext {
 
     /** It's on a vehicle and has power and something to do. */
     boolean canRun() {
-        return vehicle.isOnShip() && controller.isPowered() && (enabled || vehicle.learning());
+        return vehicle.isOnShip() && controller.isPowered() && enabled;
     }
 
     ServerLevel level() {
@@ -70,20 +74,35 @@ public final class AiBrain implements AiContext {
 
     // ---------------------------------------------------------------- for nodes
 
-    /** Nothing until the execution engine gives it the controller's graph. */
+    /** A tick of the controller's graph, holding still if it didn't drive. */
+    void runGraph() {
+        drove = false;
+        controller.runner().tick(this);
+        if (!drove) {
+            vehicle.holdStill();
+        }
+    }
+
+    /** Whatever the graph was doing stops; it starts from its root next time. */
+    void stopGraph() {
+        controller.runner().stop(this);
+    }
+
     @Nullable
     @Override
     public GraphVariable variable(int index) {
-        return null;
+        return controller.runner().variable(index);
     }
 
     @Override
     public void holdStill() {
+        drove = true;
         vehicle.holdStill();
     }
 
     @Override
     public boolean driveTo(Vector3dc goal, double range, Vector3dc target) {
+        drove = true;
         boolean there = vehicle.driveTo(level(), goal, range);
         AiPathDebug.send(level(), pos(), vehicle.navigator(), new Vector3d(target));
         return there;

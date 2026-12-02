@@ -91,8 +91,6 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
     private byte[] lastSaved;
     @Nullable
     private Button onOffButton;
-    @Nullable
-    private Button learnButton;
     private final GraphFiles files;
     @Nullable
     private Popup popup;
@@ -144,13 +142,10 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
         // Wide enough for either label, so the others don't move when it changes.
         Component on = Component.translatable("gui.lost_in_the_sky.graph.turn_on");
         Component off = Component.translatable("gui.lost_in_the_sky.graph.turn_off");
-        Component learn = Component.translatable("gui.lost_in_the_sky.graph.learn");
         Component center = Component.translatable("gui.lost_in_the_sky.graph.center");
         int onOffWidth = Math.max(buttonWidth(on), buttonWidth(off));
         int x = width - BUTTON_GAP - onOffWidth;
         onOffButton = addButton(menu.isOn() ? off : on, x, onOffWidth, () -> click(AiControllerBlockEntity.BUTTON_ON_OFF));
-        x -= BUTTON_GAP + buttonWidth(learn);
-        learnButton = addButton(learn, x, buttonWidth(learn), () -> click(AiControllerBlockEntity.BUTTON_LEARN));
         x -= BUTTON_GAP + buttonWidth(center);
         addButton(center, x, buttonWidth(center), canvas.camera::reset);
         updateButtons();
@@ -208,12 +203,11 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
     }
 
     private void updateButtons() {
-        if (onOffButton == null || learnButton == null) {
+        if (onOffButton == null) {
             return;
         }
         onOffButton.setMessage(Component.translatable("gui.lost_in_the_sky.graph." + (menu.isOn() ? "turn_off" : "turn_on")));
         onOffButton.active = menu.onShip();
-        learnButton.active = menu.onShip() && menu.powered() && menu.linkCount() > 0 && menu.learning() == 0;
     }
 
     /** What the controller is doing, or why it isn't, and whether that's a problem. */
@@ -224,15 +218,15 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
             key = "not_on_ship";
         } else if (!menu.powered()) {
             key = "no_power";
-        } else if (menu.learning() > 0) {
-            key = "learning";
-            values = new Object[]{menu.learning(), menu.learnTotal()};
         } else if (!menu.isOn()) {
             key = "off";
         } else if (menu.locked()) {
             key = "locked";
         } else if (menu.linkCount() == 0) {
             key = "no_controls";
+        } else if (menu.unknownControls() > 0 && (!menu.canMove() || !menu.canTurn())) {
+            key = "finding_out"; // tries them as it goes
+            values = new Object[]{menu.unknownControls()};
         } else if (!menu.canMove()) {
             key = "cant_move";
         } else if (!menu.canTurn()) {
@@ -253,8 +247,8 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
     }
 
     private boolean statusIsProblem() {
-        return !menu.onShip() || !menu.powered() || menu.isOn() && menu.learning() == 0
-                && (menu.locked() || menu.linkCount() == 0 || !menu.canMove() || !menu.canTurn());
+        return !menu.onShip() || !menu.powered() || menu.isOn() && (menu.locked() || menu.linkCount() == 0
+                || menu.unknownControls() == 0 && (!menu.canMove() || !menu.canTurn()));
     }
 
     private int buttonWidth(Component label) {

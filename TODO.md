@@ -217,11 +217,11 @@ Goal: right-click an AI Controller to open a node editor and program its AI as a
    - [x] The tree in the format (version 3).
    - [ ] Params, data wires and custom nodes in the format; keep unknown nodes instead of refusing them.
    - [ ] Preview, Add to Graph, undoing an import, dropping a file on the window, copy/paste of nodes.
-7. [ ] Execution engine, Apply to controller, saved on the block (done: saved on closing the editor), old ships upgraded. Done when a ship flies from a graph and survives a schematic.
+7. [ ] Execution engine (done 2026-12-01: `GraphRunner` in the controller, Sequence/Selector, tasks are leaves, Root loops), Apply to controller, saved on the block (done: saved on closing the editor), old ships upgraded. Done when a ship flies from a graph and survives a schematic.
 8. [ ] Live highlighting (nodes and values on wires), auto-layout, Collapse to Custom Node.
 9. [ ] More nodes: patrol, targeting, combat (feeds hostile ships).
 
-Done early (2026-12-01): the order screen and coded Follow/Stay are gone; Learn Controls, Turn On/Off and the status are on the toolbar. Controllers that are on hold still until graphs run. Old ones with a Follow or Stay order are just on. Keep steps 2-4 basic: the editor is the biggest part and the easiest to let grow.
+Done early (2026-12-01): the order screen and coded Follow/Stay are gone; Turn On/Off and the status are on the toolbar (Learn Controls is gone: it learns while it drives). Controllers that are on hold still until graphs run. Old ones with a Follow or Stay order are just on. Keep steps 2-4 basic: the editor is the biggest part and the easiest to let grow.
 
 ## The graph language
 Two kinds of wire, never mixed:
@@ -231,7 +231,7 @@ Two kinds of wire, never mixed:
 The tree stays the only thing that runs. Logic nodes never run by themselves: they're worked out when a running node reads the pin, at most once per node tick. So there are no Blueprint-style events or execution wires; "when X happens" is a decorator or a branch.
 
 - [ ] Root: one per graph.
-- [ ] Composites: Selector, Sequence, Parallel.
+- [ ] Composites: Selector, Sequence (done), Parallel.
 - [ ] Decorators, attached to a node: If, Invert, Cooldown, Repeat, Time Limit.
 - [ ] Tasks: Go To, Follow Player, Stay Here, Hold Still, Wait, Set Variable, Find Player, Emit Redstone. Follow Player and Stay Here are one node each, so what the order buttons did stays easy.
 - [ ] Logic nodes (data wires only): Get Variable, Compare, And/Or/Not, Add/Subtract/Multiply/Divide, Min/Max/Clamp, Random, Select (A or B), Distance, Make/Break Position, Is Set. Sensors: Ship Position, Ship Speed, Owner, Nearest Player.
@@ -269,7 +269,7 @@ The tree stays the only thing that runs. Logic nodes never run by themselves: th
 - [ ] Zoom hides params, then text.
 - [ ] Values are edited in a side panel, since text boxes don't work properly zoomed. One drawer and one editor per param type (slider, toggle, dropdown).
 - [ ] Errors: red outline and a tooltip on the node.
-- [ ] Box select. Toolbar: Apply, Export (file, code), Import (file, code), On/Off, Learn Controls, status.
+- [ ] Box select. Toolbar: Apply, Export (file, code), Import (file, code), On/Off, status.
 - [ ] Multiplayer: edit a local copy, send it on Apply. The server checks reach, that the player may build there and size, and validates it again. Any player can edit a crafted controller.
 - [ ] Spawned controllers are marked in their data and invisible. Invisible blocks can still be clicked, linked and broken, so the server also refuses editing, linking and opening them, and they shouldn't be targetable.
 - [x] Only one player at a time can have a controller's editor open (`AiControllerBlockEntity#editor`).
@@ -277,7 +277,7 @@ The tree stays the only thing that runs. Logic nodes never run by themselves: th
 
 ## Execution engine
 - [ ] `GraphCompiler` validates and builds a fresh tree per controller; each node keeps its own state.
-- [ ] `AiBehaviors#root` (power, lock, learning) stays outside the graph, so a bad graph can't break it.
+- [ ] `AiBehaviors#root` (power, lock) stays outside the graph, so a bad graph can't break it.
 - [ ] Sequence is today's `steps`: today's `sequence` restarts every tick, so "Go To A, Go To B" would never finish properly. Decorators are rechecked every tick.
 - [ ] Hold still by default: if no task drove the ship this tick, its controls keep their last values and it could fly away.
 - [ ] Live edits: Apply works while flying. Nodes are matched by ID: running ones that didn't change carry on, variables and what was learned are kept, and it holds still only if what it was doing is gone. A graph with errors is refused and the old one keeps flying.

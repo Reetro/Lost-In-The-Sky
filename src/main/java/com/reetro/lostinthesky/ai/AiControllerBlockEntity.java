@@ -1,7 +1,10 @@
 package com.reetro.lostinthesky.ai;
 
+import com.reetro.lostinthesky.LostInTheSky;
 import com.reetro.lostinthesky.ai.graph.GraphFormat;
 import com.reetro.lostinthesky.ai.graph.GraphFormatException;
+import com.reetro.lostinthesky.ai.graph.GraphModel;
+import com.reetro.lostinthesky.ai.graph.GraphRunner;
 import com.simibubi.create.content.kinetics.base.KineticBlockEntity;
 import com.simibubi.create.infrastructure.config.AllConfigs;
 import dev.ryanhcode.sable.api.block.BlockEntitySubLevelActor;
@@ -33,7 +36,6 @@ import org.jetbrains.annotations.Nullable;
 public class AiControllerBlockEntity extends KineticBlockEntity implements BlockEntitySubLevelActor, MenuProvider {
     // Menu button ids (see AiControllerMenu#clickMenuButton).
     public static final int BUTTON_ON_OFF = 0;
-    public static final int BUTTON_LEARN = 1;
 
     /** However slowly its shaft turns. Any slower and it would hardly get anywhere. */
     private static final double MIN_TOP_SPEED = 0.5;
@@ -56,9 +58,8 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
                 case 4 -> vehicle.canTurn() ? 1 : 0;
                 case 5 -> brain.isOn() && vehicle.noWay() ? 1 : 0;
                 case 6 -> isPowered() ? 1 : 0;
-                case 7 -> vehicle.learning() ? vehicle.learned() : 0;
-                case 8 -> vehicle.learnTotal();
-                case 9 -> vehicle.canMove() ? 1 : 0;
+                case 7 -> vehicle.canMove() ? 1 : 0;
+                case 8 -> vehicle.unknownControls();
                 default -> 0;
             };
         }
@@ -75,6 +76,10 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
 
     /** Its graph, as {@link GraphFormat} bytes (world refs kept); empty if it has none. Only the server has it. */
     private byte[] graph = new byte[0];
+    /** The execution engine, running {@link #graph}. Only the server's runs. */
+    private final GraphRunner runner = new GraphRunner();
+    /** {@link #graph} has changed since it was loaded into {@link #runner}. */
+    private boolean graphChanged = true;
 
     public AiControllerBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state) {
         super(type, pos, state);
@@ -131,8 +136,30 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
             return false;
         }
         graph = bytes.clone();
+        graphChanged = true;
         setChanged();
         return true;
+    }
+
+    /**
+     * The execution engine, with the latest graph loaded. A new graph (saved from the editor, or read from the world or a
+     * ship file) starts from its root; whatever the last one was doing is stopped.
+     */
+    GraphRunner runner() {
+        if (graphChanged) {
+            graphChanged = false;
+            GraphModel model = null;
+            if (graph.length > 0) {
+                try {
+                    model = GraphFormat.read(graph);
+                } catch (GraphFormatException e) {
+                    // From a mod that's gone, perhaps: it keeps the bytes and holds still.
+                    LostInTheSky.LOGGER.warn("AI controller at {} has a graph it can't read: {}", worldPosition, e.getMessage());
+                }
+            }
+            runner.load(model, brain);
+        }
+        return runner;
     }
 
     // ---------------------------------------------------------------- the editor's buttons
@@ -144,11 +171,7 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
         switch (id) {
             case BUTTON_ON_OFF -> {
                 brain.setEnabled(!brain.isOn());
-                if (!brain.isOn()) {
-                    vehicle.cancelLearning();
-                }
             }
-            case BUTTON_LEARN -> vehicle.startLearning();
             default -> {
                 return;
             }
@@ -259,6 +282,7 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
         if (!clientPacket) {
             byte[] saved = tag.getByteArray("graph");
             graph = saved.length <= GraphFormat.MAX_BYTES ? saved : new byte[0];
+            graphChanged = true;
             // Before graphs it had orders, and was on unless it was told Off.
             brain.setEnabled(tag.contains("enabled") ? tag.getBoolean("enabled")
                     : tag.contains("mode") && !tag.getString("mode").equals("OFF"));

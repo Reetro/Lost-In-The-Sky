@@ -68,7 +68,7 @@ itself.
 
 ## The logic
 
-The execution engine calls these. You only have to write `execute`.
+The execution engine (`GraphRunner`, owned by each AI Controller) calls these. You only have to write `execute`.
 
 | Method | When | What for |
 |---|---|---|
@@ -286,16 +286,35 @@ Also check that:
 3. it's in the palette in game, with a name, and comes back from **File > Export to Code** and **Import from Code**
 4. a dedicated server starts (`./gradlew runServer`)
 
+## How a graph runs
+
+Every tick the controller's `GraphRunner` runs the graph from its Root, as long as the controller is on, powered and
+has controls:
+
+- **Root** runs its children left to right, like a Sequence. When it's done (or one fails) the graph starts over on the
+  next tick.
+- **Sequence** (Flow) runs its children one after another: each must succeed before the next starts. It fails as soon as
+  one fails.
+- **Selector** (Flow) tries its children one after another until one succeeds: a failing one hands over to the next.
+- **Tasks are leaves:** nothing goes under them. A task that finishes in a tick lets its parent go on in the same tick.
+- A tick in which no node calls `holdStill` or `driveTo` holds still anyway, so the controls never stay where they were.
+- Switching the controller off, losing power or being locked stops whatever is running (`onStop`); it starts at the Root
+  again.
+- A new graph (saved when the editor closes, or loaded with the world or a ship file) replaces the old one and starts
+  from the Root. Running nodes of the old graph get `onStop`.
+- The order of children is fixed when the graph is loaded: moving nodes on the canvas changes it once the graph is saved.
+
 ## Adding a kind
 
-`NodeKind` has `ROOT`, `TASK` and `VARIABLE`. `ROOT` is only for the Root, which every graph makes by itself, and
-`VARIABLE` only for variable nodes, which come from the Variables panel. Tasks have a pin on top and one at the bottom.
-A new kind is three lines:
+`NodeKind` has `ROOT`, `COMPOSITE`, `TASK` and `VARIABLE`. `ROOT` is only for the Root, which every graph makes by
+itself, and `VARIABLE` only for variable nodes, which come from the Variables panel. Tasks have only a pin on top;
+composites (extend `CompositeNode`, which gives them `children()`) have one on top and one at the bottom. A new kind is
+three lines:
 
-1. In `NodeKind`: `COMPOSITE(true, true, true)`, with a comma between it and the one before. Whether it has a pin on
+1. In `NodeKind`: `DECORATOR(true, true, true)`, with a comma between it and the one before. Whether it has a pin on
    top, whether it has one at the bottom, and whether its nodes are in the palette.
 2. In `NodeText#color`: its color. Without one the mod won't compile.
-3. In `en_us.json`: `gui.lost_in_the_sky.graph.category.composite`, its heading in the palette.
+3. In `en_us.json`: `gui.lost_in_the_sky.graph.category.decorator`, its heading in the palette.
 
 ## What works so far
 
@@ -307,12 +326,12 @@ The editor is still being built (plan: "AI graph editor" at the end of `TODO.md`
 | Variables, variable nodes, wiring them into ports | Works |
 | Saving to files and codes | Works |
 | Saved on the controller (when the editor closes) | Works |
-| `execute`, `onStart`, `onStop` | Written, **but there's no execution engine to call them yet** |
-| Wiring the tree (top and bottom pins) | Works. Children run left to right |
+| `execute`, `onStart`, `onStop` | Called by the execution engine (see How a graph runs) |
+| Wiring the tree (top and bottom pins) | Works. Children run left to right. Tasks have no bottom pin |
 | Moving and deleting nodes | Works |
 | Data wires between nodes, decorators | Not yet |
 
-Until graphs run, a controller that's switched on only holds still.
+Graphs from before tasks became leaves load with a task's children left unwired.
 
 ## Rules
 
