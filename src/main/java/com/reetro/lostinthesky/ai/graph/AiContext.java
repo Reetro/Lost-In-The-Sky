@@ -29,4 +29,16 @@ public interface AiContext {
 
     /** It's on this vehicle, so going to it makes no sense. */
     boolean isAboard(WorldRef ref);
+
+    /**
+     * The entities in a shape around the vehicle, centred on its middle, lined up with the world (it doesn't turn with
+     * the vehicle). Entity refs, labelled with their names.
+     *
+     * @param sphere a sphere (squashed to fit {@code size}) if true, else a box
+     * @param size   its whole width, height and depth, in blocks
+     */
+    java.util.List<WorldRef> entitiesInside(boolean sphere, Vector3dc size, EntityFilter filter);
+
+    /** Puts a line in the chat of players near the vehicle (and the server log). */
+    void print(String message);
 }

@@ -107,6 +107,12 @@ final class AiVehicle {
                 (bounds.minY() + bounds.maxY() + 1) * 0.5, (bounds.minZ() + bounds.maxZ() + 1) * 0.5));
     }
 
+    /** The middle of the vehicle's own blocks, in the world; where the controller is if it isn't on a ship. */
+    Vector3d middlePosition() {
+        SubLevel ship = subLevel();
+        return ship == null ? controllerPosition() : middle(ship);
+    }
+
     /** It's standing on or riding this vehicle. */
     boolean carries(Entity entity) {
         return subLevel != null && Sable.HELPER.getTrackingOrVehicleSubLevel(entity) == subLevel;
@@ -128,6 +134,16 @@ final class AiVehicle {
 
     boolean canTurn() {
         return pilot.canTurn();
+    }
+
+    /** Forgets what every control does, so they're tested again (learning starts by itself). */
+    void forgetControls() {
+        learner.cancel();
+        for (Control control : controls.values()) {
+            control.forget();
+        }
+        pilot.reset();
+        forgetRoute();
     }
 
     /** What it knows and does, for {@code /shipai}. */

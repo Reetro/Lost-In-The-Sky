@@ -74,7 +74,11 @@ public final class GraphModel {
             return false;
         }
         node.parent = null;
-        nodes.stream().filter(other -> other.parent == node).forEach(other -> other.parent = null);
+        node.parentBranch = 0;
+        nodes.stream().filter(other -> other.parent == node).forEach(other -> {
+            other.parent = null;
+            other.parentBranch = 0;
+        });
         for (AiNode other : nodes) {
             other.ports().stream().filter(port -> port.source() == node).forEach(VariablePort::disconnect);
         }
@@ -97,16 +101,33 @@ public final class GraphModel {
         return node.parent;
     }
 
-    /** The nodes under it, left to right: the order they run in. */
+    /** Every node under it, whichever bottom pin, left to right. */
     public List<AiNode> children(AiNode node) {
         return nodes.stream().filter(child -> child.parent == node)
                 .sorted(java.util.Comparator.comparingInt(AiNode::x).thenComparingInt(AiNode::y)).toList();
     }
 
-    /** Null if it can go under {@code parent}; otherwise why not. */
+    /** The nodes under one of its bottom pins, left to right: the order they run in. */
+    public List<AiNode> children(AiNode node, int branch) {
+        return children(node).stream().filter(child -> child.parentBranch == branch).toList();
+    }
+
+    /** Which of its parent's bottom pins it hangs from (0 if it has no parent). */
+    public int branch(AiNode child) {
+        return child.parent == null ? 0 : child.parentBranch;
+    }
+
+    /** Null if it can go under {@code parent}'s first bottom pin; otherwise why not. */
     @Nullable
     public TreeProblem canConnect(AiNode parent, AiNode child) {
-        if (!parent.kind().hasChildren() || !child.kind().hasParent() || !nodes.contains(parent) || !nodes.contains(child)) {
+        return canConnect(parent, 0, child);
+    }
+
+    /** Null if it can go under that bottom pin of {@code parent}; otherwise why not. */
+    @Nullable
+    public TreeProblem canConnect(AiNode parent, int branch, AiNode child) {
+        if (!parent.kind().hasChildren() || !child.kind().hasParent() || !nodes.contains(parent) || !nodes.contains(child)
+                || branch < 0 || branch >= parent.branches().size()) {
             return TreeProblem.NO_PIN;
         }
         for (AiNode above = parent; above != null; above = above.parent) {
@@ -117,12 +138,27 @@ public final class GraphModel {
         return null;
     }
 
-    /** Puts {@code child} under {@code parent}, taking it from wherever it was. Null if done; otherwise why not. */
+    /** Puts {@code child} under {@code parent}'s first bottom pin, from wherever it was. Null if done; else why not. */
     @Nullable
     public TreeProblem connect(AiNode parent, AiNode child) {
-        TreeProblem problem = canConnect(parent, child);
+        return connect(parent, 0, child);
+    }
+
+    /** Puts {@code child} under that bottom pin of {@code parent}, from wherever it was. Null if done; else why not. */
+    @Nullable
+    public TreeProblem connect(AiNode parent, int branch, AiNode child) {
+        TreeProblem problem = canConnect(parent, branch, child);
         if (problem == null) {
+            if (parent.takesOneChildPerPin()) {
+                // Only one under each pin: the one there makes way.
+                for (AiNode other : children(parent, branch)) {
+                    if (other != child) {
+                        disconnectParent(other);
+                    }
+                }
+            }
             child.parent = parent;
+            child.parentBranch = branch;
         }
         return problem;
     }
@@ -130,6 +166,7 @@ public final class GraphModel {
     /** Takes it out from under its parent. */
     public void disconnectParent(AiNode child) {
         child.parent = null;
+        child.parentBranch = 0;
     }
 
     // ---------------------------------------------------------------- variables
@@ -209,6 +246,20 @@ public final class GraphModel {
             return false;
         }
         port.connect(source);
+        return true;
+    }
+
+    /**
+     * Wires another node's output into a port. False if either isn't in the graph, they're the same node, there's no
+     * such output, or it's the wrong type.
+     */
+    public boolean connect(VariablePort port, AiNode source, int output) {
+        if (output < 0 || output >= source.outputs().size() || source.outputs().get(output).type() != port.type()
+                || !nodes.contains(source) || source.ports().contains(port)
+                || nodes.stream().noneMatch(node -> node.ports().contains(port))) {
+            return false;
+        }
+        port.connect(source, output);
         return true;
     }
 

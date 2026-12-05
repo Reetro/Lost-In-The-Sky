@@ -89,4 +89,17 @@ public final class GraphVariable {
     public void setWorldRef(WorldRef worldRef) {
         this.worldRef = worldRef;
     }
+
+    /** Takes the value of another of the same type. False, and nothing changed, if it's another type. */
+    public boolean setValue(GraphVariable other) {
+        if (other.type != type) {
+            return false;
+        }
+        bool = other.bool;
+        vector.set(other.vector);
+        number = other.number;
+        string = other.string;
+        worldRef = other.worldRef;
+        return true;
+    }
 }

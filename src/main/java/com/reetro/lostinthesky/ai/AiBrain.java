@@ -1,6 +1,7 @@
 package com.reetro.lostinthesky.ai;
 
 import com.reetro.lostinthesky.ai.graph.AiContext;
+import com.reetro.lostinthesky.ai.graph.EntityFilter;
 import com.reetro.lostinthesky.ai.graph.GraphRunner;
 import com.reetro.lostinthesky.ai.graph.GraphVariable;
 import com.reetro.lostinthesky.ai.graph.WorldRef;
@@ -11,7 +12,13 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import java.util.ArrayList;
+import java.util.List;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.entity.player.Player;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3d;
@@ -159,6 +166,63 @@ public final class AiBrain implements AiContext {
                 Entity entity = entity(ref);
                 yield entity == null ? null : new Vector3d(entity.getX(), entity.getY(), entity.getZ());
             }
+        };
+    }
+
+    /** At most this big each way, in blocks, so a typo can't search half the world. */
+    private static final double MAX_SHAPE = 256.0;
+
+    @Override
+    public List<WorldRef> entitiesInside(boolean sphere, Vector3dc size, EntityFilter filter) {
+        Vector3d center = vehicle.middlePosition();
+        double rx = Math.clamp(Math.abs(size.x()), 0.0, MAX_SHAPE) / 2.0;
+        double ry = Math.clamp(Math.abs(size.y()), 0.0, MAX_SHAPE) / 2.0;
+        double rz = Math.clamp(Math.abs(size.z()), 0.0, MAX_SHAPE) / 2.0;
+        CollisionDebug.show(level(), pos(), center, sphere, new Vector3d(rx * 2.0, ry * 2.0, rz * 2.0));
+        if (rx <= 0.0 || ry <= 0.0 || rz <= 0.0) {
+            return List.of();
+        }
+        AABB box = new AABB(center.x - rx, center.y - ry, center.z - rz, center.x + rx, center.y + ry, center.z + rz);
+        List<WorldRef> found = new ArrayList<>();
+        for (LivingEntity entity : level().getEntitiesOfClass(LivingEntity.class, box, LivingEntity::isAlive)) {
+            if (entity instanceof Player player && player.isSpectator() || !matches(entity, filter)) {
+                continue;
+            }
+            if (sphere) {
+                // Its middle, inside the (squashed) sphere.
+                double dx = (entity.getX() - center.x) / rx;
+                double dy = (entity.getY() + entity.getBbHeight() / 2.0 - center.y) / ry;
+                double dz = (entity.getZ() - center.z) / rz;
+                if (dx * dx + dy * dy + dz * dz > 1.0) {
+                    continue;
+                }
+            }
+            found.add(WorldRef.entity(entity.getUUID(), entity.getName().getString()));
+        }
+        return found;
+    }
+
+    /** How far away players see what a Print node says. */
+    private static final double PRINT_DISTANCE = 64.0;
+
+    @Override
+    public void print(String message) {
+        Vector3d at = vehicle.controllerPosition();
+        Component line = Component.translatable("message.lost_in_the_sky.ai.print", message);
+        for (ServerPlayer player : level().players()) {
+            if (player.distanceToSqr(at.x, at.y, at.z) <= PRINT_DISTANCE * PRINT_DISTANCE) {
+                player.sendSystemMessage(line);
+            }
+        }
+        com.reetro.lostinthesky.LostInTheSky.LOGGER.info("[Ship AI at {}] {}", pos().toShortString(), message);
+    }
+
+    private static boolean matches(LivingEntity entity, EntityFilter filter) {
+        return switch (filter) {
+            case PLAYER -> entity instanceof Player;
+            case ENTITY -> true;
+            case FRIENDLY_MOB -> entity instanceof Mob && !(entity instanceof Enemy);
+            case HOSTILE_MOB -> entity instanceof Enemy;
         };
     }
 

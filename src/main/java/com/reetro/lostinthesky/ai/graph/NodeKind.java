@@ -8,6 +8,11 @@ public enum NodeKind {
     COMPOSITE(true, true, true),
     /** Does something. Nothing goes under it. */
     TASK(true, false, true),
+    /**
+     * Always on, never under the Root: when what it watches for happens, it runs what's under the bottom pin for that
+     * ({@code EventNode}).
+     */
+    EVENT(false, true, true),
     /** Stands for a variable ({@code VariableNode}); made by dragging one onto the canvas. */
     VARIABLE(false, false, false);
 

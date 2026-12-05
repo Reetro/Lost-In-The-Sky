@@ -3,7 +3,13 @@ package com.reetro.lostinthesky.ai;
 import com.reetro.lostinthesky.LostInTheSky;
 import com.reetro.lostinthesky.ai.graph.GraphFormat;
 import com.reetro.lostinthesky.ai.graph.GraphFormatException;
+import com.reetro.lostinthesky.ai.graph.AiNode;
 import com.reetro.lostinthesky.ai.graph.GraphModel;
+import com.reetro.lostinthesky.ai.graph.GraphVariable;
+import com.reetro.lostinthesky.network.LiveGraphPayload;
+import net.minecraft.world.SimpleMenuProvider;
+import java.util.List;
+import java.util.Map;
 import com.reetro.lostinthesky.ai.graph.GraphRunner;
 import com.simibubi.create.content.kinetics.base.KineticBlockEntity;
 import com.simibubi.create.infrastructure.config.AllConfigs;
@@ -11,7 +17,6 @@ import dev.ryanhcode.sable.api.block.BlockEntitySubLevelActor;
 import dev.ryanhcode.sable.api.physics.handle.RigidBodyHandle;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import java.util.Collections;
-import java.util.List;
 import java.util.Set;
 import java.util.WeakHashMap;
 import net.minecraft.core.BlockPos;
@@ -200,7 +205,48 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
         super.tick();
         if (level != null && !level.isClientSide()) {
             brain.tick();
+            if (level.getGameTime() % LIVE_TICKS == 0) {
+                sendLive();
+            }
         }
+    }
+
+
+    /** How many times each node had run at the last update, to see which ran since. */
+    private java.util.Map<AiNode, Integer> liveRuns = new java.util.IdentityHashMap<>();
+
+    /** Game ticks between telling the open editor what's running. */
+    private static final int LIVE_TICKS = 5;
+
+    /** Tells whoever has the editor open which nodes are running and what the variables are now. */
+    private void sendLive() {
+        ServerPlayer player = editor();
+        if (player == null) {
+            return;
+        }
+        GraphModel running = runner().graph();
+        List<LiveGraphPayload.Node> nodes = new java.util.ArrayList<>();
+        List<GraphVariable> values = List.of();
+        if (running != null) {
+            // Running now, or run since the last update: a node done within a tick (Print, Set, a Follow that's already
+            // there) is never caught running between ticks. One that hasn't run isn't lit.
+            java.util.Map<AiNode, Integer> runs = new java.util.IdentityHashMap<>();
+            for (AiNode node : running.nodes()) {
+                runs.put(node, node.runs());
+                Integer before = liveRuns.get(node);
+                if (node.isRunning() || before != null && before != node.runs()) {
+                    nodes.add(new LiveGraphPayload.Node(node.type(), node.x(), node.y()));
+                }
+            }
+            liveRuns = runs;
+            // An event node is lit while what's under it runs.
+            for (GraphRunner.RunningEvent event : runner().runningEvents()) {
+                nodes.add(new LiveGraphPayload.Node(event.node().type(), event.node().x(), event.node().y()));
+            }
+            values = running.variables();
+        }
+        net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(player,
+                new LiveGraphPayload(getBlockPos(), nodes, values));
     }
 
     @Override
@@ -263,7 +309,32 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
     @Nullable
     @Override
     public AbstractContainerMenu createMenu(int containerId, Inventory inventory, Player player) {
-        return new AiControllerMenu(containerId, inventory, this, data);
+        return new AiControllerMenu(containerId, inventory, this, data, false);
+    }
+
+    /**
+     * Opens its graph editor for a player: from the block, or from far away with an AI Remote ({@code remote}, which
+     * keeps it open however far they go). Not if it isn't on a ship, or someone else has it open.
+     */
+    void openEditor(ServerPlayer player, boolean remote) {
+        if (!isOnShip()) {
+            player.displayClientMessage(Component.translatable("message.lost_in_the_sky.ai_controller.not_on_ship"), true);
+            return;
+        }
+        ServerPlayer editor = editor();
+        if (editor != null && editor != player) {
+            player.displayClientMessage(
+                    Component.translatable("message.lost_in_the_sky.ai_controller.in_use", editor.getDisplayName()), true);
+            return;
+        }
+        MenuProvider provider = remote
+                ? new SimpleMenuProvider((id, inventory, opener) -> new AiControllerMenu(id, inventory, this, data, true),
+                getDisplayName())
+                : this;
+        player.openMenu(provider, buf -> {
+            buf.writeBlockPos(getBlockPos());
+            buf.writeByteArray(graph());
+        });
     }
 
     // ---------------------------------------------------------------- saving and sync

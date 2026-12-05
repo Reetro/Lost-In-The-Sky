@@ -54,6 +54,7 @@ final class GraphCanvas {
     private final Consumer<Component> say;
     private final NewNodeOpener newNode;
     private final PortEditor portEditor;
+    private final ChoiceEditor choiceEditor;
     private double mouseGraphX = Double.NaN;
     private double mouseGraphY = Double.NaN;
     /** The wire being dragged: from a port of this node, or from this variable node. */
@@ -64,6 +65,10 @@ final class GraphCanvas {
     private static final int FROM_VARIABLE = -1;
     private static final int FROM_BOTTOM = -2;
     private static final int FROM_TOP = -3;
+    private static final int FROM_OUTPUT = -4;
+    /** The bottom pin a tree wire is dragged from, or the output a data wire is. */
+    private int wireBranch;
+    private int wireOutput;
     private double wireX;
     private double wireY;
     /** The node being moved, and where it was grabbed from its position. */
@@ -110,16 +115,100 @@ final class GraphCanvas {
         void open(VariablePort port, int screenX, int screenY);
     }
 
+    /** Opens the dropdown of a node's setting, under its box (in screen positions). */
+    interface ChoiceEditor {
+        void open(AiNode node, com.reetro.lostinthesky.ai.graph.Choice choice, int screenX, int screenY);
+    }
+
     /**
      * @param say        shows a message in the status bar
      * @param newNode    for a wire dropped on empty space
      * @param portEditor for a click on an unwired port's value
      */
-    GraphCanvas(GraphModel graph, Consumer<Component> say, NewNodeOpener newNode, PortEditor portEditor) {
+    GraphCanvas(GraphModel graph, Consumer<Component> say, NewNodeOpener newNode, PortEditor portEditor,
+                ChoiceEditor choiceEditor) {
         this.graph = graph;
         this.say = say;
         this.newNode = newNode;
         this.portEditor = portEditor;
+        this.choiceEditor = choiceEditor;
+    }
+
+    /** Where a port's wire comes from (a variable node's pin, or an output's), or null if it isn't wired. */
+    @Nullable
+    private double[] sourcePin(VariablePort port) {
+        NodeView source = port.source() == null ? null : views.get(port.source());
+        if (source == null) {
+            return null;
+        }
+        return port.output() >= 0 ? new double[]{source.outputX(port.output()), source.outputY(port.output())}
+                : new double[]{source.variablePinX(), source.variablePinY()};
+    }
+
+    // What the controller is doing, from the server (GraphScreen#live).
+    /** Running nodes, as "type x y" in the graph being run. */
+    private java.util.Set<String> liveNodes = java.util.Set.of();
+    /** Variables as they are now, by name. */
+    private Map<String, com.reetro.lostinthesky.ai.graph.GraphVariable> liveValues = Map.of();
+    private long liveAt;
+    /** Shown this long after the last update, so it goes when the controller stops sending (or the game pauses). */
+    private static final long LIVE_TIME = 1000L;
+
+    void setLive(List<com.reetro.lostinthesky.network.LiveGraphPayload.Node> running,
+                 List<com.reetro.lostinthesky.ai.graph.GraphVariable> variables) {
+        java.util.Set<String> nodes = new java.util.HashSet<>();
+        running.forEach(node -> nodes.add(node.type() + " " + node.x() + " " + node.y()));
+        Map<String, com.reetro.lostinthesky.ai.graph.GraphVariable> values = new java.util.HashMap<>();
+        variables.forEach(variable -> values.put(variable.name(), variable));
+        liveNodes = nodes;
+        liveValues = values;
+        liveAt = net.minecraft.Util.getMillis();
+    }
+
+    private boolean live() {
+        return net.minecraft.Util.getMillis() - liveAt < LIVE_TIME;
+    }
+
+    /** Opens a box to rename a node over its title (in screen positions). */
+    interface Renamer {
+        void open(AiNode node, int screenX, int screenY);
+    }
+
+    @Nullable
+    private Renamer renamer;
+    /** The last left click on a title, for double clicks. */
+    @Nullable
+    private AiNode clickedTitle;
+    private long clickedAt;
+    private static final long DOUBLE_CLICK = 400L;
+
+    void setRenamer(Renamer renamer) {
+        this.renamer = renamer;
+    }
+
+    /**
+     * A second click on an event node's title soon after the first: rename it. True if it was, and nothing else should
+     * happen with the click.
+     */
+    private boolean doubleClickTitle(double x, double y) {
+        for (int i = nodes.size() - 1; i >= 0; i--) {
+            NodeView view = nodes.get(i);
+            if (!view.contains(x, y)) {
+                continue;
+            }
+            long now = net.minecraft.Util.getMillis();
+            boolean title = view.inTitle(x, y) && view.node.kind() == com.reetro.lostinthesky.ai.graph.NodeKind.EVENT;
+            boolean again = title && clickedTitle == view.node && now - clickedAt <= DOUBLE_CLICK;
+            clickedTitle = title && !again ? view.node : null;
+            clickedAt = now;
+            if (again && renamer != null) {
+                renamer.open(view.node, (int) camera.toScreenX(view.node.x()) - 40, (int) camera.toScreenY(view.node.y()));
+                return true;
+            }
+            return false;
+        }
+        clickedTitle = null;
+        return false;
     }
 
     /** Where the mouse is, for highlighting what it's over. */
@@ -193,6 +282,13 @@ final class GraphCanvas {
         return selected.size() == 1 ? selected.iterator().next() : null;
     }
 
+    /** Selects just these (as pasted nodes), and no wires. */
+    void select(java.util.Collection<AiNode> nodes) {
+        selected.clear();
+        selectedWires.clear();
+        selected.addAll(nodes);
+    }
+
     java.util.Set<AiNode> selection() {
         return java.util.Collections.unmodifiableSet(selected);
     }
@@ -236,9 +332,30 @@ final class GraphCanvas {
         drawWires(graphics);
         for (NodeView node : nodes) {
             if (node.isIn(x0, y0, x1, y1)) {
-                int hovered = wireFrom == null && moving == null ? node.valueAt(mouseGraphX, mouseGraphY) : -1;
+                boolean idle = wireFrom == null && moving == null;
+                int hovered = idle ? node.valueAt(mouseGraphX, mouseGraphY) : -1;
+                int hoveredChoice = idle ? node.choiceAt(mouseGraphX, mouseGraphY) : -1;
+                boolean[] wired = new boolean[node.node.branches().size()];
+                for (int b = 0; b < wired.length; b++) {
+                    wired[b] = !graph.children(node.node, b).isEmpty();
+                }
+                boolean[] outputWired = new boolean[node.node.outputs().size()];
+                for (NodeView other : nodes) {
+                    for (VariablePort port : other.node.ports()) {
+                        if (port.source() == node.node && port.output() >= 0 && port.output() < outputWired.length) {
+                            outputWired[port.output()] = true;
+                        }
+                    }
+                }
+                boolean running = live() && liveNodes.contains(node.node.type() + " " + node.node.x() + " " + node.node.y());
+                String value = null;
+                if (live() && node.node instanceof VariableNode variableNode) {
+                    var variable = graph.variable(variableNode.variable());
+                    var now = variable == null ? null : liveValues.get(variable.name());
+                    value = now != null && now.type() == variable.type() ? ValueBoxes.display(now) : null;
+                }
                 node.draw(graphics, font, camera.zoom(), selected.contains(node.node), graph.parent(node.node) != null,
-                        !graph.children(node.node).isEmpty(), hovered);
+                        wired, hovered, hoveredChoice, outputWired, running, value);
             }
         }
         if (wireFrom != null) {
@@ -264,15 +381,15 @@ final class GraphCanvas {
             NodeView parent = graph.parent(view.node) == null ? null : views.get(graph.parent(view.node));
             if (parent != null && !(view == wireFrom && wirePort == FROM_TOP)) {
                 boolean picked = selectedWires.contains(view.node);
-                Wires.drawDown(graphics, parent.node.x(), parent.bottomPinY(), view.node.x(), view.topPinY(),
-                        picked ? WIRE_WIDTH + 1.0F : WIRE_WIDTH, picked ? SELECTED_WIRE : TREE_WIRE);
+                Wires.drawDown(graphics, parent.bottomPinX(graph.branch(view.node)), parent.bottomPinY(), view.node.x(),
+                        view.topPinY(), picked ? WIRE_WIDTH + 1.0F : WIRE_WIDTH, picked ? SELECTED_WIRE : TREE_WIRE);
             }
             for (int i = 0; i < view.node.ports().size(); i++) {
                 VariablePort port = view.node.ports().get(i);
-                NodeView source = port.source() == null ? null : views.get(port.source());
-                if (source != null && (view != wireFrom || i != wirePort)) {
+                double[] pin = sourcePin(port);
+                if (pin != null && (view != wireFrom || i != wirePort)) {
                     boolean picked = selectedWires.contains(port);
-                    Wires.draw(graphics, view.portX(), view.portY(i), source.variablePinX(), source.variablePinY(),
+                    Wires.draw(graphics, view.portX(i), view.portY(i), pin[0], pin[1],
                             picked ? WIRE_WIDTH + 1.0F : WIRE_WIDTH, picked ? SELECTED_WIRE : NodeText.color(port.type()));
                 }
             }
@@ -282,12 +399,15 @@ final class GraphCanvas {
 
     private void drawDraggedWire(GuiGraphics graphics) {
         if (wirePort == FROM_BOTTOM) {
-            Wires.drawDown(graphics, wireFrom.node.x(), wireFrom.bottomPinY(), wireX, wireY, WIRE_WIDTH, TREE_WIRE);
+            Wires.drawDown(graphics, wireFrom.bottomPinX(wireBranch), wireFrom.bottomPinY(), wireX, wireY, WIRE_WIDTH, TREE_WIRE);
+        } else if (wirePort == FROM_OUTPUT) {
+            Wires.draw(graphics, wireX, wireY, wireFrom.outputX(wireOutput), wireFrom.outputY(wireOutput), WIRE_WIDTH,
+                    NodeText.color(wireFrom.node.outputs().get(wireOutput).type()));
         } else if (wirePort == FROM_TOP) {
             Wires.drawDown(graphics, wireX, wireY, wireFrom.node.x(), wireFrom.topPinY(), WIRE_WIDTH, TREE_WIRE);
         } else if (wirePort >= 0) {
             VariablePort port = wireFrom.node.ports().get(wirePort);
-            Wires.draw(graphics, wireFrom.portX(), wireFrom.portY(wirePort), wireX, wireY, WIRE_WIDTH, NodeText.color(port.type()));
+            Wires.draw(graphics, wireFrom.portX(wirePort), wireFrom.portY(wirePort), wireX, wireY, WIRE_WIDTH, NodeText.color(port.type()));
         } else {
             VariableType type = wireFrom.variableType();
             Wires.draw(graphics, wireX, wireY, wireFrom.variablePinX(), wireFrom.variablePinY(), WIRE_WIDTH,
@@ -318,6 +438,9 @@ final class GraphCanvas {
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && wireFrom == null && moving == null && box == null && panButton < 0) {
             double x = camera.toGraphX(mouseX);
             double y = camera.toGraphY(mouseY);
+            if (doubleClickTitle(x, y)) {
+                return true;
+            }
             startWire(x, y);
             if (wireFrom == null && !editValue(x, y)) {
                 grab(x, y);
@@ -401,6 +524,16 @@ final class GraphCanvas {
     private boolean editValue(double x, double y) {
         for (int i = nodes.size() - 1; i >= 0; i--) {
             NodeView view = nodes.get(i);
+            int choice = view.choiceAt(x, y);
+            if (choice >= 0) {
+                selected.clear();
+                selectedWires.clear();
+                selected.add(view.node);
+                int[] box = view.choiceBox(choice);
+                choiceEditor.open(view.node, view.node.choices().get(choice), (int) camera.toScreenX(box[0]),
+                        (int) camera.toScreenY(box[3]));
+                return true;
+            }
             int port = view.valueAt(x, y);
             if (port >= 0) {
                 VariablePort clicked = view.node.ports().get(port);
@@ -479,7 +612,8 @@ final class GraphCanvas {
             AiNode parentNode = graph.parent(view.node);
             NodeView parent = parentNode == null ? null : views.get(parentNode);
             if (parent != null) {
-                double distance = Wires.distanceDown(x, y, parent.node.x(), parent.bottomPinY(), view.node.x(), view.topPinY());
+                double distance = Wires.distanceDown(x, y, parent.bottomPinX(graph.branch(view.node)), parent.bottomPinY(),
+                        view.node.x(), view.topPinY());
                 if (distance <= reach) {
                     reach = distance;
                     best = view.node;
@@ -487,9 +621,9 @@ final class GraphCanvas {
             }
             for (int i = 0; i < view.node.ports().size(); i++) {
                 VariablePort port = view.node.ports().get(i);
-                NodeView source = port.source() == null ? null : views.get(port.source());
-                if (source != null) {
-                    double distance = Wires.distance(x, y, view.portX(), view.portY(i), source.variablePinX(), source.variablePinY());
+                double[] pin = sourcePin(port);
+                if (pin != null) {
+                    double distance = Wires.distance(x, y, view.portX(i), view.portY(i), pin[0], pin[1]);
                     if (distance <= reach) {
                         reach = distance;
                         best = port;
@@ -524,13 +658,14 @@ final class GraphCanvas {
             }
             AiNode parentNode = graph.parent(view.node);
             NodeView parent = parentNode == null ? null : views.get(parentNode);
-            if (parent != null && Wires.touchesDown(x0, y0, x1, y1, parent.node.x(), parent.bottomPinY(), view.node.x(), view.topPinY())) {
+            if (parent != null && Wires.touchesDown(x0, y0, x1, y1, parent.bottomPinX(graph.branch(view.node)),
+                    parent.bottomPinY(), view.node.x(), view.topPinY())) {
                 selectedWires.add(view.node);
             }
             for (int i = 0; i < view.node.ports().size(); i++) {
                 VariablePort port = view.node.ports().get(i);
-                NodeView source = port.source() == null ? null : views.get(port.source());
-                if (source != null && Wires.touches(x0, y0, x1, y1, view.portX(), view.portY(i), source.variablePinX(), source.variablePinY())) {
+                double[] pin = sourcePin(port);
+                if (pin != null && Wires.touches(x0, y0, x1, y1, view.portX(i), view.portY(i), pin[0], pin[1])) {
                     selectedWires.add(port);
                 }
             }
@@ -581,7 +716,7 @@ final class GraphCanvas {
         for (int i = nodes.size() - 1; i >= 0; i--) {
             NodeView view = nodes.get(i);
             if (view.contains(x, y) || view.portAt(x, y) >= 0 || view.hitsVariablePin(x, y) || view.hitsTopPin(x, y)
-                    || view.hitsBottomPin(x, y)) {
+                    || view.hitsBottomPin(x, y) || view.outputAt(x, y) >= 0) {
                 return view;
             }
         }
@@ -593,8 +728,10 @@ final class GraphCanvas {
             NodeView view = nodes.get(i);
             int port = view.portAt(x, y);
             if (port < 0) {
-                port = view.hitsBottomPin(x, y) ? FROM_BOTTOM : view.hitsTopPin(x, y) ? FROM_TOP
-                        : view.hitsVariablePin(x, y) ? FROM_VARIABLE : Integer.MIN_VALUE;
+                wireBranch = view.bottomPinAt(x, y);
+                wireOutput = view.outputAt(x, y);
+                port = wireBranch >= 0 ? FROM_BOTTOM : view.hitsTopPin(x, y) ? FROM_TOP
+                        : wireOutput >= 0 ? FROM_OUTPUT : view.hitsVariablePin(x, y) ? FROM_VARIABLE : Integer.MIN_VALUE;
             }
             if (port != Integer.MIN_VALUE) {
                 wireFrom = view;
@@ -618,6 +755,31 @@ final class GraphCanvas {
                 graph.disconnect(port); // dragged off into nothing
             } else if (target.node instanceof VariableNode source) {
                 connect(port, source, target.variableType());
+            } else {
+                // Onto another node: the output it was dropped on, else the first that fits.
+                int output = target.outputAt(x, y);
+                if (output < 0) {
+                    output = outputOf(target.node, port.type());
+                }
+                if (output >= 0) {
+                    connectOutput(port, target.node, output);
+                } else if (!target.node.outputs().isEmpty()) {
+                    say.accept(Component.translatable("gui.lost_in_the_sky.graph.wrong_type", NodeText.type(port.type())));
+                }
+            }
+            return;
+        }
+        if (wirePort == FROM_OUTPUT) {
+            if (target == null || target == wireFrom) {
+                return;
+            }
+            VariableType type = wireFrom.node.outputs().get(wireOutput).type();
+            int port = target.portAt(x, y);
+            if (port < 0) {
+                port = indexOf(target.node, type);
+            }
+            if (port >= 0) {
+                connectOutput(target.node.ports().get(port), wireFrom.node, wireOutput);
             }
             return;
         }
@@ -642,7 +804,11 @@ final class GraphCanvas {
             return;
         }
         if (target != null) {
-            tree(down ? from : target.node, down ? target.node : from);
+            if (down) {
+                tree(from, wireBranch, target.node);
+            } else {
+                tree(target.node, target.nearestBranch(x), from);
+            }
             return;
         }
         if (!down && graph.parent(from) != null) {
@@ -652,15 +818,15 @@ final class GraphCanvas {
         // Into nothing: pick a node to put there, already wired.
         newNode.open(camera.toScreenX(x), camera.toScreenY(y), !down, added -> {
             if (down) {
-                tree(from, added);
+                tree(from, wireBranch, added);
             } else {
-                tree(added, from);
+                tree(added, 0, from);
             }
         });
     }
 
-    private void tree(AiNode parent, AiNode child) {
-        GraphModel.TreeProblem problem = graph.connect(parent, child);
+    private void tree(AiNode parent, int branch, AiNode child) {
+        GraphModel.TreeProblem problem = graph.connect(parent, branch, child);
         if (problem != null) {
             say.accept(Component.translatable("gui.lost_in_the_sky.graph.tree." + problem.name().toLowerCase(java.util.Locale.ROOT)));
         }
@@ -673,6 +839,24 @@ final class GraphCanvas {
             }
         }
         return node.ports().isEmpty() ? -1 : 0;
+    }
+
+    /** The first output of that type, or -1. */
+    private static int outputOf(AiNode node, VariableType type) {
+        for (int i = 0; i < node.outputs().size(); i++) {
+            if (node.outputs().get(i).type() == type) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private void connectOutput(VariablePort port, AiNode source, int output) {
+        if (source.outputs().get(output).type() != port.type()) {
+            say.accept(Component.translatable("gui.lost_in_the_sky.graph.wrong_type", NodeText.type(port.type())));
+        } else if (!graph.connect(port, source, output)) {
+            say.accept(Component.translatable("gui.lost_in_the_sky.graph.own_output"));
+        }
     }
 
     private void connect(VariablePort port, VariableNode source, @Nullable VariableType type) {

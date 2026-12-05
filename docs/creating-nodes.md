@@ -101,6 +101,11 @@ world.
 | `ai.locate(ref)` | Where a World Ref is now, or `null` if it's unset, unloaded, dead or a spectator |
 | `ai.isAboard(ref)` | It's on this vehicle |
 | `ai.variable(index)` | The graph's variable at that index, or `null`. Use `port.get(ai)` instead for ports: see "Variable ports" |
+| `ai.print(message)` | Puts `[Ship AI] message` in the chat of players within 64 blocks, and the server log |
+| `ai.entitiesInside(sphere, size, filter)` | Entity refs of what's in a box or (squashed) sphere `size` across round the vehicle's middle; `filter` is an `EntityFilter`. Shown by `/shipcollision` |
+
+A new `AiContext` method also has to be passed on in `GraphRunner.Lane` (the compiler says so): nodes are given that,
+not the context itself, so only one thing moves the vehicle each tick.
 
 It's short because only what nodes have needed so far is there. When yours needs more, add it. Say what's wanted ("go
 there"), never how ("spin that propeller").
@@ -286,6 +291,36 @@ Also check that:
 3. it's in the palette in game, with a name, and comes back from **File > Export to Code** and **Import from Code**
 4. a dedicated server starts (`./gradlew runServer`)
 
+## Outputs, dropdowns and several bottom pins
+
+Declared like ports, in field initializers or the constructor; the editor draws them by itself.
+
+```java
+    private final OutputPort entered = output("entered", VariableType.WORLD_REF);  // pin on the left
+    private final Choice shape = choice("shape", "cube", "sphere");                 // a dropdown; first is the default
+    ...
+    public MyNode() {
+        super("my_node", NodeKind.EVENT);
+        branchPins("enter", "leave");                                               // bottom pins, left to right
+    }
+```
+
+- **Outputs** give out a value: set `entered.value()` while the node runs, and any port wired to it reads that. Not
+  saved. `output(id, type, "enter")` ties one to a bottom pin: it's drawn at the bottom, right of that pin, with
+  its own label (what that pin's nodes get, like Collision's Entered beside On Enter).
+- **Ports on top**: `variablePort(id, type, true)` puts the pin on the top edge, right of the tree pin, labelled above
+  it, so what feeds it comes from above (Set Variable's Value). Its row and value box stay on the node.
+- **Choices** are saved as the option's place in the list: only add options at the end. Read `shape.selected()`.
+- **Bottom pins**: a `CompositeNode` gets what's under each with `children(branch)`. Only nodes whose kind has children
+  can have them.
+- Names: `node.<mod>.<type>.output.<id>`, `.choice.<id>`, `.choice.<id>.<option>` and `.branch.<id>` in `en_us.json`.
+
+## Events
+
+Extend `EventNode` (kind `EVENT`: no top pin, so never under the Root). Its `poll(ai)` is called every tick the graph
+runs; answer the bottom pin to run, or `-1`. Set outputs before answering: they're kept with the event until it runs.
+`CollisionNode` is the example.
+
 ## How a graph runs
 
 Every tick the controller's `GraphRunner` runs the graph from its Root, as long as the controller is on, powered and
@@ -303,10 +338,21 @@ has controls:
 - A new graph (saved when the editor closes, or loaded with the world or a ship file) replaces the old one and starts
   from the Root. Running nodes of the old graph get `onStop`.
 - The order of children is fixed when the graph is loaded: moving nodes on the canvas changes it once the graph is saved.
+- **Events** (`EventNode`, palette category Events) are always on. When one fires, what's under that pin runs left to
+  right, like a Sequence, **alongside** the main tree, which carries on. An event node firing again while its last one
+  is still running waits its turn (at most 16 wait).
+- **Only one thing moves the vehicle each tick:** events first (oldest first), then the main tree. Once something has
+  called `holdStill` or `driveTo` in a tick, later calls that tick do nothing (`driveTo` answers `false`).
+- **If** (Flow) has True and False bottom pins, each taking **one** node (connecting another replaces it; put a
+  Sequence there for several). It looks at Condition every tick and runs that pin's node,
+  answering what it does; if Condition changes while a node is running, that node is stopped and the other pin's
+  starts. `oneChildPerPin()` in a node's constructor does this for any node.
+- **Set** nodes (Set Number, Set World Ref...) change the variable wired into Variable while the graph runs; the saved
+  graph keeps the value given in the editor.
 
 ## Adding a kind
 
-`NodeKind` has `ROOT`, `COMPOSITE`, `TASK` and `VARIABLE`. `ROOT` is only for the Root, which every graph makes by
+`NodeKind` has `ROOT`, `COMPOSITE`, `TASK`, `EVENT` and `VARIABLE`. `ROOT` is only for the Root, which every graph makes by
 itself, and `VARIABLE` only for variable nodes, which come from the Variables panel. Tasks have only a pin on top;
 composites (extend `CompositeNode`, which gives them `children()`) have one on top and one at the bottom. A new kind is
 three lines:
@@ -329,7 +375,8 @@ The editor is still being built (plan: "AI graph editor" at the end of `TODO.md`
 | `execute`, `onStart`, `onStop` | Called by the execution engine (see How a graph runs) |
 | Wiring the tree (top and bottom pins) | Works. Children run left to right. Tasks have no bottom pin |
 | Moving and deleting nodes | Works |
-| Data wires between nodes, decorators | Not yet |
+| Outputs wired into ports, dropdowns, several bottom pins, events | Works (format version 6) |
+| Decorators | Not yet |
 
 Graphs from before tasks became leaves load with a task's children left unwired.
 

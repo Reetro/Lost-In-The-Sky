@@ -33,7 +33,11 @@ import java.util.zip.Inflater;
  *       version 2 a variable node's variable, then how many ports and for each the node its wire comes from (its
  *       place in this list, plus one; 0 is none)</li>
  *   <li>(each port, from version 5, also has its type and its own value, used while no variable is wired in)</li>
- *   <li>the tree (from version 3): how many links, then for each the child's and the parent's place among the nodes</li>
+ *   <li>(from version 6, each port's wire also says which output of that node it comes from, plus one, 0 for a
+ *       variable node; and after the ports, how many choices and each one's picked option)</li>
+ *   <li>(from version 7, last, the title it was given in the editor: length and UTF-8, empty for its type's name)</li>
+ *   <li>the tree (from version 3): how many links, then for each the child's and the parent's place among the nodes,
+ *       and from version 6 which of the parent's bottom pins</li>
  * </ul>
  * Numbers are 7 bits to a byte, lowest first; ones that can be negative are zigzagged. Decimals are 8 bytes.
  */
@@ -46,7 +50,7 @@ public final class GraphFormat {
     public static final int MAX_POSITION = 100_000;
 
     private static final byte[] MAGIC = "SKYAI".getBytes(StandardCharsets.US_ASCII);
-    private static final int VERSION = 5;
+    private static final int VERSION = 7;
     /** Still read. */
     private static final int FIRST_VERSION = 1;
     private static final int MAX_PORTS = 64;
@@ -64,7 +68,12 @@ public final class GraphFormat {
     // ---------------------------------------------------------------- codes
 
     public static String toCode(GraphModel graph) {
-        return CODE_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(write(graph));
+        return toCode(graph, false);
+    }
+
+    /** @param worldRefs keep what world refs point at, as for copy and paste within one world */
+    public static String toCode(GraphModel graph, boolean worldRefs) {
+        return CODE_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(write(graph, worldRefs));
     }
 
     /** For sharing (codes and files): world refs are left empty. */
@@ -125,9 +134,15 @@ public final class GraphFormat {
             content.number(node.ports().size());
             for (VariablePort port : node.ports()) {
                 content.number(port.source() == null ? 0 : list.indexOf(port.source()) + 1);
+                content.number(port.output() + 1);
                 content.number(port.type().ordinal());
                 writeValue(content, port.value(), worldRefs);
             }
+            content.number(node.choices().size());
+            for (Choice choice : node.choices()) {
+                content.number(choice.selected());
+            }
+            content.block(node.title().getBytes(StandardCharsets.UTF_8));
             nodes.number(names.computeIfAbsent(node.type(), name -> names.size()));
             nodes.block(content.bytes());
         }
@@ -141,6 +156,7 @@ public final class GraphFormat {
         for (AiNode child : children) {
             body.number(list.indexOf(child));
             body.number(list.indexOf(graph.parent(child)));
+            body.number(graph.branch(child));
         }
 
         byte[] packed = deflate(body.bytes());
@@ -266,7 +282,8 @@ public final class GraphFormat {
         return graph;
     }
 
-    private record Wire(AiNode node, int port, int source) {
+    /** @param output the source's output, or -1 for a variable node */
+    private record Wire(AiNode node, int port, int source, int output) {
     }
 
     private static GraphModel readBody(Reader reader, int version) throws GraphFormatException {
@@ -320,10 +337,11 @@ public final class GraphFormat {
                 int ports = content.count(MAX_PORTS);
                 for (int port = 0; port < ports; port++) {
                     int source = content.number();
+                    int output = version >= 6 ? content.number() - 1 : -1;
                     // One this version doesn't have is left out.
                     boolean known = port < node.ports().size();
                     if (source != 0 && known) {
-                        wires.add(new Wire(node, port, source - 1));
+                        wires.add(new Wire(node, port, source - 1, output));
                     }
                     if (version >= 5) {
                         int portType = content.number();
@@ -337,6 +355,19 @@ public final class GraphFormat {
                     }
                 }
             }
+            if (version >= 6) {
+                int choices = content.count(MAX_PORTS);
+                for (int choice = 0; choice < choices; choice++) {
+                    int option = content.number();
+                    // One this version doesn't have (or an option it doesn't) is left at its default.
+                    if (choice < node.choices().size()) {
+                        node.choices().get(choice).select(option);
+                    }
+                }
+            }
+            if (version >= 7) {
+                node.setTitle(new String(content.block(AiNode.MAX_TITLE * 4), StandardCharsets.UTF_8));
+            }
             content.expectEnd();
         }
         if (!rootRead) {
@@ -349,11 +380,12 @@ public final class GraphFormat {
             for (int i = 0; i < links; i++) {
                 int child = reader.number();
                 int parent = reader.number();
+                int branch = version >= 6 ? reader.number() : 0;
                 if (child < 0 || child >= list.size() || parent < 0 || parent >= list.size()
                         || graph.parent(list.get(child)) != null) {
                     throw damaged("bad link");
                 }
-                GraphModel.TreeProblem problem = graph.connect(list.get(parent), list.get(child));
+                GraphModel.TreeProblem problem = graph.connect(list.get(parent), branch, list.get(child));
                 // Tasks used to have children: those are left unwired. Anything else is damage.
                 if (problem != null && !(problem == GraphModel.TreeProblem.NO_PIN
                         && list.get(parent).kind() == NodeKind.TASK && list.get(child).kind().hasParent())) {
@@ -362,9 +394,14 @@ public final class GraphFormat {
             }
         }
         for (Wire wire : wires) {
-            if (wire.source() < 0 || wire.source() >= read.size()
-                    || !(read.get(wire.source()) instanceof VariableNode source)
-                    || !graph.connect(wire.node().ports().get(wire.port()), source)) {
+            if (wire.source() < 0 || wire.source() >= read.size()) {
+                throw damaged("bad wire");
+            }
+            AiNode from = read.get(wire.source());
+            VariablePort into = wire.node().ports().get(wire.port());
+            boolean connected = wire.output() >= 0 ? graph.connect(into, from, wire.output())
+                    : from instanceof VariableNode source && graph.connect(into, source);
+            if (!connected) {
                 throw damaged("bad wire");
             }
         }

@@ -29,6 +29,26 @@ final class NodeText {
         return Component.translatable(key(type) + ".port." + port);
     }
 
+    /** {@code node.<mod>.<type>.output.<id>} */
+    static Component output(String type, String output) {
+        return Component.translatable(key(type) + ".output." + output);
+    }
+
+    /** A bottom pin's label: {@code node.<mod>.<type>.branch.<id>} */
+    static Component branch(String type, String branch) {
+        return Component.translatable(key(type) + ".branch." + branch);
+    }
+
+    /** A dropdown's label: {@code node.<mod>.<type>.choice.<id>} */
+    static Component choice(String type, String choice) {
+        return Component.translatable(key(type) + ".choice." + choice);
+    }
+
+    /** {@code node.<mod>.<type>.choice.<id>.<option>} */
+    static Component option(String type, String choice, String option) {
+        return Component.translatable(key(type) + ".choice." + choice + "." + option);
+    }
+
     static Component category(NodeKind kind) {
         return Component.translatable("gui.lost_in_the_sky.graph.category." + kind.name().toLowerCase(Locale.ROOT));
     }
@@ -42,6 +62,7 @@ final class NodeText {
             case ROOT -> 0xFF2F7D4A;
             case COMPOSITE -> 0xFF5E6672;
             case TASK -> 0xFF8A4FBF;
+            case EVENT -> 0xFFB5462F;
             case VARIABLE -> 0xFF7C8598;
         };
     }

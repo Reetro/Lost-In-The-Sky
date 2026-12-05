@@ -232,7 +232,8 @@ Two kinds of wire, never mixed:
 The tree stays the only thing that runs. Logic nodes never run by themselves: they're worked out when a running node reads the pin, at most once per node tick. So there are no Blueprint-style events or execution wires; "when X happens" is a decorator or a branch.
 
 - [ ] Root: one per graph.
-- [ ] Composites: Selector, Sequence (done), Parallel.
+- [ ] Composites: Selector, Sequence, If (done), Parallel.
+- [x] Events: Collision (2026-12-04), run alongside the main tree.
 - [ ] Decorators, attached to a node: If, Invert, Cooldown, Repeat, Time Limit.
 - [ ] Tasks: Go To, Follow Player, Stay Here, Hold Still, Wait, Set Variable, Find Player, Emit Redstone. Follow Player and Stay Here are one node each, so what the order buttons did stays easy.
 - [ ] Logic nodes (data wires only): Get Variable, Compare, And/Or/Not, Add/Subtract/Multiply/Divide, Min/Max/Clamp, Random, Select (A or B), Distance, Make/Break Position, Is Set. Sensors: Ship Position, Ship Speed, Owner, Nearest Player.

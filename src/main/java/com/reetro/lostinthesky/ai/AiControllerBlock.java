@@ -7,6 +7,9 @@ import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.ItemInteractionResult;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelReader;
@@ -44,6 +47,20 @@ public class AiControllerBlock extends HorizontalKineticBlock implements IBE<AiC
         return AiBlocks.AI_CONTROLLER_BE.get();
     }
 
+    /** With an AI Remote: links the remote to this controller, instead of opening it. */
+    @Override
+    protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos, Player player,
+                                              InteractionHand hand, BlockHitResult hit) {
+        if (!stack.is(AiBlocks.AI_REMOTE.get())) {
+            return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
+        }
+        if (!level.isClientSide()) {
+            AiRemoteItem.link(stack, level, pos);
+            player.displayClientMessage(Component.translatable("message.lost_in_the_sky.ai_remote.linked"), true);
+        }
+        return ItemInteractionResult.sidedSuccess(level.isClientSide());
+    }
+
     @Override
     protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hit) {
         if (level.isClientSide()) {
@@ -52,20 +69,7 @@ public class AiControllerBlock extends HorizontalKineticBlock implements IBE<AiC
         if (!(level.getBlockEntity(pos) instanceof AiControllerBlockEntity controller) || !(player instanceof ServerPlayer serverPlayer)) {
             return InteractionResult.PASS;
         }
-        if (!controller.isOnShip()) {
-            player.displayClientMessage(Component.translatable("message.lost_in_the_sky.ai_controller.not_on_ship"), true);
-            return InteractionResult.CONSUME;
-        }
-        ServerPlayer editor = controller.editor();
-        if (editor != null && editor != serverPlayer) {
-            player.displayClientMessage(
-                    Component.translatable("message.lost_in_the_sky.ai_controller.in_use", editor.getDisplayName()), true);
-            return InteractionResult.CONSUME;
-        }
-        serverPlayer.openMenu(controller, buf -> {
-            buf.writeBlockPos(pos);
-            buf.writeByteArray(controller.graph());
-        });
+        controller.openEditor(serverPlayer, false);
         return InteractionResult.CONSUME;
     }
 }

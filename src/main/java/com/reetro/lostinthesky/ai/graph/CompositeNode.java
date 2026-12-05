@@ -15,15 +15,22 @@ public abstract class CompositeNode extends AiNode {
         super(type, kind);
     }
 
-    /** The nodes under it, left to right. */
+    /** The nodes under its first bottom pin, left to right. */
     protected final List<AiNode> children() {
         return children;
     }
 
+    /** The nodes under that bottom pin, left to right; empty if there's no such pin. */
+    protected final List<AiNode> children(int branch) {
+        return branch >= 0 && branch < branchChildren.size() ? branchChildren.get(branch) : List.of();
+    }
+
     @Override
     protected void onStop(AiContext ai) {
-        for (AiNode child : children) {
-            child.stop(ai);
+        for (List<AiNode> branch : branchChildren) {
+            for (AiNode child : branch) {
+                child.stop(ai);
+            }
         }
     }
 }

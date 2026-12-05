@@ -6,6 +6,8 @@ import com.reetro.lostinthesky.client.AiPathClient;
 import com.reetro.lostinthesky.network.AiLinkModePayload;
 import com.reetro.lostinthesky.network.SaveGraphPayload;
 import com.reetro.lostinthesky.network.AiPathPayload;
+import com.reetro.lostinthesky.network.CollisionShapePayload;
+import com.reetro.lostinthesky.network.LiveGraphPayload;
 import com.simibubi.create.api.stress.BlockStressValues;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.tags.ItemTags;
@@ -73,6 +75,19 @@ public final class AiBlocks {
     public static final DeferredItem<BlockItem> AI_REDSTONE_EMITTER_ITEM =
             ITEMS.registerSimpleBlockItem(AI_REDSTONE_EMITTER, new Item.Properties());
 
+    private static final DeferredRegister.DataComponents COMPONENTS =
+            DeferredRegister.createDataComponents(Registries.DATA_COMPONENT_TYPE, LostInTheSky.MODID);
+
+    /** The AI controller an AI Remote is linked to: its dimension and (plot) position. */
+    public static final DeferredHolder<net.minecraft.core.component.DataComponentType<?>,
+            net.minecraft.core.component.DataComponentType<net.minecraft.core.GlobalPos>> REMOTE_LINK =
+            COMPONENTS.registerComponentType("remote_link", builder -> builder
+                    .persistent(net.minecraft.core.GlobalPos.CODEC)
+                    .networkSynchronized(net.minecraft.core.GlobalPos.STREAM_CODEC));
+
+    public static final DeferredItem<AiRemoteItem> AI_REMOTE = ITEMS.register("ai_remote",
+            () -> new AiRemoteItem(new Item.Properties().stacksTo(1)));
+
     // The type is only read once it's registered, long after these suppliers run.
     @SuppressWarnings("DataFlowIssue") // the data fixer type is unused for mod block entities
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<AiControllerBlockEntity>> AI_CONTROLLER_BE =
@@ -97,6 +112,7 @@ public final class AiBlocks {
                         output.accept(AI_CONTROLLER_ITEM.get());
                         output.accept(AI_SPEED_CONTROLLER_ITEM.get());
                         output.accept(AI_REDSTONE_EMITTER_ITEM.get());
+                        output.accept(AI_REMOTE.get());
                     })
                     .build());
 
@@ -118,6 +134,7 @@ public final class AiBlocks {
                 () -> BlockStressValues.IMPACTS.register(AI_CONTROLLER.get(), () -> CONTROLLER_STRESS)));
         BLOCKS.register(modEventBus);
         ITEMS.register(modEventBus);
+        COMPONENTS.register(modEventBus);
         BLOCK_ENTITIES.register(modEventBus);
         MENUS.register(modEventBus);
         TABS.register(modEventBus);
@@ -132,6 +149,10 @@ public final class AiBlocks {
         var registrar = event.registrar("1");
         registrar.playToClient(AiPathPayload.TYPE, AiPathPayload.STREAM_CODEC,
                 (payload, context) -> AiPathClient.handle(payload));
+        registrar.playToClient(CollisionShapePayload.TYPE, CollisionShapePayload.STREAM_CODEC,
+                (payload, context) -> com.reetro.lostinthesky.client.CollisionShapeClient.handle(payload));
+        registrar.playToClient(LiveGraphPayload.TYPE, LiveGraphPayload.STREAM_CODEC,
+                (payload, context) -> com.reetro.lostinthesky.client.graph.GraphScreen.live(payload));
         registrar.playToServer(SaveGraphPayload.TYPE, SaveGraphPayload.STREAM_CODEC, GraphSaving::handle);
         registrar.playToClient(AiLinkModePayload.TYPE, AiLinkModePayload.STREAM_CODEC,
                 // Only ever runs on the client; the class reference is resolved lazily.

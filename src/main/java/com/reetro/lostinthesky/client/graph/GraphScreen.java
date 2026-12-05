@@ -4,6 +4,7 @@ import com.reetro.lostinthesky.LostInTheSky;
 import com.reetro.lostinthesky.ai.AiControllerBlockEntity;
 import com.reetro.lostinthesky.ai.AiControllerMenu;
 import com.reetro.lostinthesky.ai.graph.AiNode;
+import com.reetro.lostinthesky.ai.graph.GraphClipboard;
 import com.reetro.lostinthesky.ai.graph.GraphFormat;
 import com.reetro.lostinthesky.ai.graph.GraphFormatException;
 import com.reetro.lostinthesky.ai.graph.GraphVariable;
@@ -52,7 +53,16 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
 
     private final AiControllerMenu menu;
     private final GraphCanvas canvas = new GraphCanvas(new GraphModel(), this::say, this::openPaletteFor,
-            (port, x, y) -> popup = new PortValuePopup(font, port.value(), x, y, width, height, this.worldRefs()));
+            (port, x, y) -> popup = new PortValuePopup(font, port.value(), x, y, width, height, this.worldRefs()),
+            (node, choice, x, y) -> {
+                List<DropdownMenu.Item> options = new java.util.ArrayList<>();
+                for (int i = 0; i < choice.options().size(); i++) {
+                    int option = i;
+                    options.add(new DropdownMenu.Item(NodeText.option(node.type(), choice.id(), choice.options().get(i)),
+                            () -> choice.select(option), false));
+                }
+                popup = new DropdownMenu(font, x, y, options);
+            });
     private final VariablesPanel variables = new VariablesPanel(new VariablesPanel.Host() {
         @Override
         public GraphModel graph() {
@@ -124,6 +134,7 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
     public GraphScreen(AiControllerMenu menu, Inventory inventory, Component title) {
         super(title);
         this.menu = menu;
+        canvas.setRenamer((node, x, y) -> popup = new RenamePopup(font, node, x, y, width, height, () -> canvas.refresh(font)));
         byte[] saved = menu.savedGraph();
         if (saved.length > 0) {
             try {
@@ -307,7 +318,66 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
     private DropdownMenu editMenu(int left) {
         return new DropdownMenu(font, left, TOOLBAR - 1, List.of(
                 new DropdownMenu.Item(Component.translatable("gui.lost_in_the_sky.graph.undo"), this::undo, false),
-                new DropdownMenu.Item(Component.translatable("gui.lost_in_the_sky.graph.redo"), this::redo, false)));
+                new DropdownMenu.Item(Component.translatable("gui.lost_in_the_sky.graph.redo"), this::redo, true),
+                new DropdownMenu.Item(Component.translatable("gui.lost_in_the_sky.graph.cut"), this::cut, false),
+                new DropdownMenu.Item(Component.translatable("gui.lost_in_the_sky.graph.copy"), this::copy, false),
+                new DropdownMenu.Item(Component.translatable("gui.lost_in_the_sky.graph.paste"), this::paste, false)));
+    }
+
+    // ---------------------------------------------------------------- copy and paste
+
+    /** Where the mouse last was, for pasting there. */
+    private double lastMouseX = -1.0;
+    private double lastMouseY = -1.0;
+
+    /** The selected nodes (not the root), as a graph code on the clipboard. False if none are selected. */
+    private boolean copy() {
+        boolean root = canvas.selection().contains(canvas.graph().root());
+        GraphModel copied = GraphClipboard.copy(canvas.graph(), canvas.selection());
+        if (copied == null) {
+            say(root ? "root_not_copied" : "nothing_selected");
+            return false;
+        }
+        minecraft.keyboardHandler.setClipboard(GraphClipboard.toText(copied));
+        say(root ? "copied_without_root" : "copied", copied.nodes().size() - 1);
+        return true;
+    }
+
+    private void cut() {
+        if (copy() && canvas.deleteSelected()) {
+            canvas.refresh(font);
+            variables.rebuild();
+        }
+    }
+
+    /** What's on the clipboard, if it's nodes (or any graph code), at the mouse; selected afterwards. */
+    private void paste() {
+        GraphModel copied = GraphClipboard.fromText(minecraft.keyboardHandler.getClipboard());
+        if (copied == null || copied.nodes().size() <= 1) {
+            say("nothing_to_paste");
+            return;
+        }
+        // Its top left node to the mouse, or to the middle of the view if the mouse isn't on the canvas.
+        double screenX = canvas.contains(lastMouseX, lastMouseY) ? lastMouseX : (leftWidth + canvasRight()) * 0.5;
+        double screenY = canvas.contains(lastMouseX, lastMouseY) ? lastMouseY : (TOOLBAR + height - STATUS_BAR) * 0.5;
+        int minX = Integer.MAX_VALUE;
+        int minY = Integer.MAX_VALUE;
+        for (AiNode node : copied.nodes()) {
+            if (node != copied.root()) {
+                minX = Math.min(minX, node.x());
+                minY = Math.min(minY, node.y());
+            }
+        }
+        int dx = snap(canvas.camera.toGraphX(screenX)) - minX;
+        int dy = snap(canvas.camera.toGraphY(screenY)) - minY;
+        int before = canvas.graph().variables().size();
+        List<AiNode> added = GraphClipboard.paste(canvas.graph(), copied, dx, dy);
+        canvas.refresh(font);
+        canvas.select(added);
+        if (canvas.graph().variables().size() != before) {
+            variables.rebuild();
+        }
+        say(added.size() < copied.nodes().size() - 1 ? "pasted_some" : "pasted", added.size());
     }
 
     // ---------------------------------------------------------------- undo
@@ -503,6 +573,13 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
 
     // ---------------------------------------------------------------- drawing
 
+    /** What the controller's graph is doing, from the server: shown on the canvas if this editor is for it. */
+    public static void live(com.reetro.lostinthesky.network.LiveGraphPayload payload) {
+        if (Minecraft.getInstance().screen instanceof GraphScreen screen && screen.menu.pos().equals(payload.controller())) {
+            screen.canvas.setLive(payload.running(), payload.variables());
+        }
+    }
+
     /** The hotbar, crosshair and chat would show through the canvas. Registered in {@code AiClient}. */
     public static void hideHud(RenderGuiEvent.Pre event) {
         if (Minecraft.getInstance().screen instanceof GraphScreen) {
@@ -545,6 +622,8 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        lastMouseX = mouseX;
+        lastMouseY = mouseY;
         boolean open = popup != null;
         super.render(graphics, open ? -1 : mouseX, open ? -1 : mouseY, partialTick);
         variables.renderDrag(graphics);
@@ -676,6 +755,18 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
         boolean shift = (modifiers & GLFW.GLFW_MOD_SHIFT) != 0;
         if (control && (key == GLFW.GLFW_KEY_Y || key == GLFW.GLFW_KEY_Z && shift)) {
             redo();
+            return true;
+        }
+        if (control && key == GLFW.GLFW_KEY_C) {
+            copy();
+            return true;
+        }
+        if (control && key == GLFW.GLFW_KEY_X) {
+            cut();
+            return true;
+        }
+        if (control && key == GLFW.GLFW_KEY_V) {
+            paste();
             return true;
         }
         if (control && key == GLFW.GLFW_KEY_Z) {

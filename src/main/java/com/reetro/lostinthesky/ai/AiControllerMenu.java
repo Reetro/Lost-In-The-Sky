@@ -42,9 +42,14 @@ public class AiControllerMenu extends AbstractContainerMenu {
         addDataSlots(data);
     }
 
+    /** Opened with an AI Remote: stays open however far away the player goes. Server side. */
+    private boolean remote;
+
     /** Server side. */
-    public AiControllerMenu(int containerId, Inventory inventory, AiControllerBlockEntity controller, ContainerData data) {
+    public AiControllerMenu(int containerId, Inventory inventory, AiControllerBlockEntity controller, ContainerData data,
+                            boolean remote) {
         super(AiBlocks.AI_CONTROLLER_MENU.get(), containerId);
+        this.remote = remote;
         this.controller = controller;
         this.pos = controller.getBlockPos();
         this.savedGraph = new byte[0];
@@ -134,7 +139,7 @@ public class AiControllerMenu extends AbstractContainerMenu {
         if (!player.isAlive() || controller.isRemoved() || controller.getLevel() != player.level() || !controller.isOnShip()) {
             return false;
         }
-        return inReach(player, pos, Math.sqrt(MAX_REACH_SQR));
+        return remote || inReach(player, pos, Math.sqrt(MAX_REACH_SQR));
     }
 
     /** The block lives in Sable's plot far away, so this measures to where the ship actually is. */
