@@ -1,6 +1,9 @@
 package com.reetro.lostinthesky.client.graph;
 
+import com.reetro.lostinthesky.ai.graph.AiNode;
+import com.reetro.lostinthesky.ai.graph.GraphModel;
 import com.reetro.lostinthesky.ai.graph.NodeKind;
+import com.reetro.lostinthesky.ai.graph.nodes.CustomEventNode;
 import com.reetro.lostinthesky.ai.graph.NodeTypes;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -15,7 +18,7 @@ import net.minecraft.network.chat.Component;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * Every node there is, down the left of the editor, with a search box at the top and a collapsible heading per category.
+ * Every node there is, down the left of the editor, and a "Call" task for each Custom Event in the graph, with a search box at the top and a collapsible heading per category.
  * Drag a node onto the canvas to put it there, or click it to put it in the middle of the view. Searching shows whatever
  * is found, in closed categories too.
  */
@@ -37,18 +40,28 @@ final class NodePanel {
     private static final int TEXT = 0xFFE0E6F0;
     private static final int DIM_TEXT = 0xFF98A2B8;
 
-    private record Entry(NodeTypes.NodeType type, String title) {
+
+    /** What was picked: its type, and the event it calls if it's a Call Event. */
+    record Picked(NodeTypes.NodeType type, @Nullable AiNode event) {
+    }
+
+    private final java.util.function.Supplier<GraphModel> graph;
+    /** The graph's Custom Events and their titles when the list was last made, to make it again when they change. */
+    private List<String> eventsSeen = List.of();
+
+    NodePanel(java.util.function.Supplier<GraphModel> graph) {
+        this.graph = graph;
     }
 
     /** @param node null: the category's heading */
-    private record Row(NodeKind kind, @Nullable Entry node) {
+    private record Row(NodeKind kind, @Nullable NodeEntry node) {
     }
 
     private final ScrollList list = new ScrollList(ROW);
     private final List<Row> rows = new ArrayList<>();
-    /** Open categories: all of them to start with. */
-    private final Set<NodeKind> open = EnumSet.allOf(NodeKind.class);
-    private List<Entry> entries = List.of();
+    /** Open categories: none to start with (Justin); searching shows what matches in closed ones too. */
+    private final Set<NodeKind> open = EnumSet.noneOf(NodeKind.class);
+    private List<NodeEntry> entries = List.of();
     private Font font;
     @Nullable
     private EditBox search;
@@ -59,7 +72,7 @@ final class NodePanel {
 
     /** The node pressed on, which may be being dragged out. */
     @Nullable
-    private NodeTypes.NodeType pressed;
+    private NodeEntry pressed;
     private boolean dragging;
     private double pressX;
     private double pressY;
@@ -84,10 +97,19 @@ final class NodePanel {
             filter();
             list.scrollTo(0);
         });
-        entries = NodeTypes.all().stream().filter(type -> type.kind().listed())
-                .map(type -> new Entry(type, NodeText.title(type.type()).getString()))
-                .sorted(Comparator.comparing(Entry::title, String.CASE_INSENSITIVE_ORDER)).toList();
         list.setBounds(left, listTop(), right - 1, bottom);
+        makeEntries();
+    }
+
+    private List<AiNode> customEvents() {
+        return graph.get().nodes().stream().filter(node -> node instanceof CustomEventNode).toList();
+    }
+
+    /** The node types, and a Call Event for each Custom Event in the graph. */
+    private void makeEntries() {
+        List<AiNode> events = customEvents();
+        entries = NodeEntry.all(graph.get());
+        eventsSeen = events.stream().map(event -> System.identityHashCode(event) + ":" + event.title()).toList();
         filter();
     }
 
@@ -114,7 +136,7 @@ final class NodePanel {
             if (!kind.listed()) {
                 continue;
             }
-            List<Entry> found = entries.stream().filter(node -> node.type().kind() == kind
+            List<NodeEntry> found = entries.stream().filter(node -> node.type().kind() == kind
                     && node.title().toLowerCase(Locale.ROOT).contains(wanted)).toList();
             if (!found.isEmpty()) {
                 rows.add(new Row(kind, null));
@@ -129,6 +151,11 @@ final class NodePanel {
     // ---------------------------------------------------------------- drawing
 
     void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        // Custom Events come, go and are renamed as the graph is edited.
+        List<String> events = customEvents().stream().map(event -> System.identityHashCode(event) + ":" + event.title()).toList();
+        if (!events.equals(eventsSeen)) {
+            makeEntries();
+        }
         graphics.fill(left, top, right, bottom, BACKGROUND);
         graphics.fill(left, top, right, top + HEADER, HEADER_COLOR);
         graphics.fill(right - 1, top, right, bottom, BORDER);
@@ -169,11 +196,11 @@ final class NodePanel {
         if (!dragging || pressed == null) {
             return;
         }
-        Component title = NodeText.title(pressed.type());
+        Component title = Component.literal(pressed.title());
         int x = (int) mouseX + 6;
         int y = (int) mouseY - 6;
         int width = font.width(title) + 12;
-        graphics.fill(x, y, x + width, y + 14, 0xC0000000 | NodeText.color(pressed.kind()) & 0xFFFFFF);
+        graphics.fill(x, y, x + width, y + 14, 0xC0000000 | NodeText.color(pressed.type().kind()) & 0xFFFFFF);
         graphics.drawString(font, title, x + 6, y + 3, 0xFFFFFFFF, false);
     }
 
@@ -222,7 +249,7 @@ final class NodePanel {
         if (index >= 0) {
             Row row = rows.get(index);
             if (row.node() != null) {
-                pressed = row.node().type();
+                pressed = row.node();
                 dragging = false;
                 pressX = mouseX = x;
                 pressY = mouseY = y;
@@ -256,8 +283,8 @@ final class NodePanel {
 
     /** Let go: the node that was pressed (dragged out or clicked), or null. */
     @Nullable
-    NodeTypes.NodeType release() {
-        NodeTypes.NodeType released = pressed;
+    Picked release() {
+        Picked released = pressed == null ? null : new Picked(pressed.type(), pressed.event());
         pressed = null;
         dragging = false;
         return released;

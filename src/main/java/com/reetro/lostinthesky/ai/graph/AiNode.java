@@ -205,9 +205,24 @@ public abstract class AiNode {
     }
 
 
+    /** The nodes under one of another node's bottom pins, as the running graph has them; empty if there's no such pin. */
+    protected static List<AiNode> childrenOf(AiNode node, int branch) {
+        return branch >= 0 && branch < node.branchChildren.size() ? node.branchChildren.get(branch) : List.of();
+    }
+
+    /** A running node it runs that isn't under it (a Call's event's nodes), or null. For debugging. */
+    @org.jetbrains.annotations.Nullable
+    public AiNode runningInside() {
+        return null;
+    }
+
     /** The node under it that's running now, whichever bottom pin, or null. For debugging. */
     @org.jetbrains.annotations.Nullable
     public final AiNode runningChild() {
+        AiNode inside = runningInside();
+        if (inside != null) {
+            return inside;
+        }
         for (List<AiNode> branch : branchChildren) {
             for (AiNode child : branch) {
                 if (child.running) {
@@ -222,6 +237,29 @@ public abstract class AiNode {
 
     public final String type() {
         return type;
+    }
+
+    /**
+     * Whether its type is in the Nodes panel. False for one that's only made another way (Call Event, made from its
+     * event).
+     */
+    public boolean inPalette() {
+        return true;
+    }
+
+    /** The title to show if it hasn't been given one: null for its type's name (Call Event shows its event's). */
+    @org.jetbrains.annotations.Nullable
+    public String shownTitle() {
+        return null;
+    }
+
+    /** Another node it points at (a Call Event's event), set by {@link GraphModel#link}. Saved with the graph. */
+    @org.jetbrains.annotations.Nullable
+    AiNode link;
+
+    @org.jetbrains.annotations.Nullable
+    public final AiNode linked() {
+        return link;
     }
 
     public static final int MAX_TITLE = 32;

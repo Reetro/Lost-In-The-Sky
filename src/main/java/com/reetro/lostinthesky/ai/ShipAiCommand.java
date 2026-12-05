@@ -102,6 +102,9 @@ public final class ShipAiCommand {
         if (!node.title().isEmpty()) {
             return Component.literal(node.title());
         }
+        if (node.shownTitle() != null) {
+            return Component.literal(node.shownTitle());
+        }
         String type = node.type();
         return Component.translatable("node." + (type.contains(":") ? type.replace(':', '.') : "lost_in_the_sky." + type));
     }

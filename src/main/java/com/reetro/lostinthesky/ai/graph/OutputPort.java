@@ -10,7 +10,7 @@ package com.reetro.lostinthesky.ai.graph;
 public final class OutputPort {
     private final String id;
     private final VariableType type;
-    private final GraphVariable value;
+    private GraphVariable value;
     @org.jetbrains.annotations.Nullable
     private final String branch;
 
@@ -39,8 +39,19 @@ public final class OutputPort {
         return type;
     }
 
-    /** What it gives out now. */
+    /** What it gives out now. For an {@link VariableType#ANY} output, of whatever type was last put in it. */
     public GraphVariable value() {
         return value;
+    }
+
+    /** Gives this out from now on (a copy). False, and nothing changed, if it's the wrong type for this output. */
+    public boolean set(GraphVariable from) {
+        if (type == VariableType.ANY) {
+            GraphVariable copy = new GraphVariable(id, from.type());
+            copy.setValue(from);
+            value = copy;
+            return true;
+        }
+        return value.setValue(from);
     }
 }

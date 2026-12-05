@@ -86,6 +86,7 @@ final class ValueBoxes {
                 WorldRef ref = value.worldRef();
                 yield ref.isSet() ? ref.label() : Component.translatable("gui.lost_in_the_sky.graph.nothing").getString();
             }
+            case ANY -> Component.translatable("gui.lost_in_the_sky.graph.wire_in").getString();
         };
     }
 }

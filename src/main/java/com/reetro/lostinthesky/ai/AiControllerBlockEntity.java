@@ -239,6 +239,15 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
                 }
             }
             liveRuns = runs;
+            // A Custom Event is lit while its nodes run (a Call runs them, not the event).
+            java.util.Set<String> lit = new java.util.HashSet<>();
+            nodes.forEach(node -> lit.add(node.type() + " " + node.x() + " " + node.y()));
+            for (AiNode node : running.nodes()) {
+                if (node instanceof com.reetro.lostinthesky.ai.graph.nodes.CustomEventNode
+                        && running.children(node).stream().anyMatch(child -> lit.contains(child.type() + " " + child.x() + " " + child.y()))) {
+                    nodes.add(new LiveGraphPayload.Node(node.type(), node.x(), node.y()));
+                }
+            }
             // An event node is lit while what's under it runs.
             for (GraphRunner.RunningEvent event : runner().runningEvents()) {
                 nodes.add(new LiveGraphPayload.Node(event.node().type(), event.node().x(), event.node().y()));

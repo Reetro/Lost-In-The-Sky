@@ -36,6 +36,7 @@ import java.util.zip.Inflater;
  *   <li>(from version 6, each port's wire also says which output of that node it comes from, plus one, 0 for a
  *       variable node; and after the ports, how many choices and each one's picked option)</li>
  *   <li>(from version 7, last, the title it was given in the editor: length and UTF-8, empty for its type's name)</li>
+ *   <li>(from version 8, after that, the node it points at, as a Call Event at its event: its place plus one, 0 none)</li>
  *   <li>the tree (from version 3): how many links, then for each the child's and the parent's place among the nodes,
  *       and from version 6 which of the parent's bottom pins</li>
  * </ul>
@@ -50,7 +51,7 @@ public final class GraphFormat {
     public static final int MAX_POSITION = 100_000;
 
     private static final byte[] MAGIC = "SKYAI".getBytes(StandardCharsets.US_ASCII);
-    private static final int VERSION = 7;
+    private static final int VERSION = 8;
     /** Still read. */
     private static final int FIRST_VERSION = 1;
     private static final int MAX_PORTS = 64;
@@ -143,6 +144,7 @@ public final class GraphFormat {
                 content.number(choice.selected());
             }
             content.block(node.title().getBytes(StandardCharsets.UTF_8));
+            content.number(node.linked() == null ? 0 : list.indexOf(node.linked()) + 1);
             nodes.number(names.computeIfAbsent(node.type(), name -> names.size()));
             nodes.block(content.bytes());
         }
@@ -298,6 +300,7 @@ public final class GraphFormat {
         }
         boolean rootRead = false;
         List<Wire> wires = new ArrayList<>();
+        Map<AiNode, Integer> nodeLinks = new java.util.IdentityHashMap<>();
         // In the file's order, which wires and links go by: not the graph's, where the root is always first.
         List<AiNode> read = new ArrayList<>();
         int nodeCount = reader.count(MAX_NODES);
@@ -368,6 +371,12 @@ public final class GraphFormat {
             if (version >= 7) {
                 node.setTitle(new String(content.block(AiNode.MAX_TITLE * 4), StandardCharsets.UTF_8));
             }
+            if (version >= 8) {
+                int link = content.number();
+                if (link != 0) {
+                    nodeLinks.put(node, link - 1);
+                }
+            }
             content.expectEnd();
         }
         if (!rootRead) {
@@ -393,6 +402,11 @@ public final class GraphFormat {
                 }
             }
         }
+        for (Map.Entry<AiNode, Integer> link : nodeLinks.entrySet()) {
+            if (link.getValue() < 0 || link.getValue() >= read.size() || !graph.link(link.getKey(), read.get(link.getValue()))) {
+                throw damaged("bad node link");
+            }
+        }
         for (Wire wire : wires) {
             if (wire.source() < 0 || wire.source() >= read.size()) {
                 throw damaged("bad wire");
@@ -414,7 +428,7 @@ public final class GraphFormat {
         for (int i = 0; i < count; i++) {
             String name = new String(reader.block(MAX_NAME_BYTES), StandardCharsets.UTF_8);
             int type = reader.number();
-            if (type < 0 || type >= types.length) {
+            if (type < 0 || type >= types.length || types[type] == VariableType.ANY) {
                 throw new GraphFormatException(Reason.UNKNOWN, "variable type " + type);
             }
             if (!GraphVariable.validName(name)) {

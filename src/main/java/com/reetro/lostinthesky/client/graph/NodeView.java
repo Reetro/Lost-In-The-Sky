@@ -94,7 +94,8 @@ final class NodeView {
             height = HEADER;
             return;
         }
-        title = node.title().isEmpty() ? NodeText.title(node.type()) : Component.literal(node.title());
+        title = !node.title().isEmpty() ? Component.literal(node.title())
+                : node.shownTitle() != null ? Component.literal(node.shownTitle()) : NodeText.title(node.type());
         text = NodeText.text(node.type());
         ports = node.ports().stream().map(port -> NodeText.port(node.type(), port.id())).toList();
         outputs = node.outputs().stream().map(output -> NodeText.output(node.type(), output.id())).toList();

@@ -540,6 +540,9 @@ final class GraphCanvas {
                 selected.clear();
                 selectedWires.clear();
                 selected.add(view.node);
+                if (clicked.type() == VariableType.ANY) {
+                    return true; // nothing to set: a value has to be wired in
+                }
                 if (clicked.type() == VariableType.BOOLEAN) {
                     clicked.value().setBool(!clicked.value().bool());
                 } else {
@@ -834,7 +837,7 @@ final class GraphCanvas {
 
     private static int indexOf(AiNode node, @Nullable VariableType type) {
         for (int i = 0; i < node.ports().size(); i++) {
-            if (node.ports().get(i).type() == type) {
+            if (type != null && node.ports().get(i).type().accepts(type)) {
                 return i;
             }
         }
@@ -844,7 +847,7 @@ final class GraphCanvas {
     /** The first output of that type, or -1. */
     private static int outputOf(AiNode node, VariableType type) {
         for (int i = 0; i < node.outputs().size(); i++) {
-            if (node.outputs().get(i).type() == type) {
+            if (type.accepts(node.outputs().get(i).type())) {
                 return i;
             }
         }
@@ -852,7 +855,7 @@ final class GraphCanvas {
     }
 
     private void connectOutput(VariablePort port, AiNode source, int output) {
-        if (source.outputs().get(output).type() != port.type()) {
+        if (!port.type().accepts(source.outputs().get(output).type())) {
             say.accept(Component.translatable("gui.lost_in_the_sky.graph.wrong_type", NodeText.type(port.type())));
         } else if (!graph.connect(port, source, output)) {
             say.accept(Component.translatable("gui.lost_in_the_sky.graph.own_output"));
@@ -860,7 +863,7 @@ final class GraphCanvas {
     }
 
     private void connect(VariablePort port, VariableNode source, @Nullable VariableType type) {
-        if (type != port.type()) {
+        if (type == null || !port.type().accepts(type)) {
             say.accept(Component.translatable("gui.lost_in_the_sky.graph.wrong_type", NodeText.type(port.type())));
         } else {
             graph.connect(port, source);

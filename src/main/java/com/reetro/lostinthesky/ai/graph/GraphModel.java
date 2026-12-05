@@ -68,6 +68,15 @@ public final class GraphModel {
         }
     }
 
+    /** Points one node at another (a Call Event at its event). False if either isn't in the graph. Null to unlink. */
+    public boolean link(AiNode node, @Nullable AiNode target) {
+        if (!nodes.contains(node) || target != null && !nodes.contains(target)) {
+            return false;
+        }
+        node.link = target;
+        return true;
+    }
+
     /** False if it can't be removed: it isn't in the graph, or is the root. Its wires go with it. */
     public boolean remove(AiNode node) {
         if (node == root || !nodes.remove(node)) {
@@ -75,6 +84,12 @@ public final class GraphModel {
         }
         node.parent = null;
         node.parentBranch = 0;
+        node.link = null;
+        nodes.forEach(other -> {
+            if (other.link == node) {
+                other.link = null;
+            }
+        });
         nodes.stream().filter(other -> other.parent == node).forEach(other -> {
             other.parent = null;
             other.parentBranch = 0;
@@ -188,7 +203,8 @@ public final class GraphModel {
      * -1 if there are too many or the name isn't allowed.
      */
     public int addVariable(GraphVariable variable) {
-        if (variables.size() >= MAX_VARIABLES || variables.contains(variable) || !GraphVariable.validName(variable.name())) {
+        if (variables.size() >= MAX_VARIABLES || variables.contains(variable) || !GraphVariable.validName(variable.name())
+                || variable.type() == VariableType.ANY) {
             return -1;
         }
         variable.setName(freeName(variable.name()));
@@ -241,7 +257,7 @@ public final class GraphModel {
     /** Wires a variable node into a port. False if either isn't in the graph or the variable is the wrong type. */
     public boolean connect(VariablePort port, VariableNode source) {
         GraphVariable variable = variable(source.variable());
-        if (variable == null || variable.type() != port.type() || !nodes.contains(source)
+        if (variable == null || !port.type().accepts(variable.type()) || !nodes.contains(source)
                 || nodes.stream().noneMatch(node -> node.ports().contains(port))) {
             return false;
         }
@@ -254,7 +270,7 @@ public final class GraphModel {
      * such output, or it's the wrong type.
      */
     public boolean connect(VariablePort port, AiNode source, int output) {
-        if (output < 0 || output >= source.outputs().size() || source.outputs().get(output).type() != port.type()
+        if (output < 0 || output >= source.outputs().size() || !port.type().accepts(source.outputs().get(output).type())
                 || !nodes.contains(source) || source.ports().contains(port)
                 || nodes.stream().noneMatch(node -> node.ports().contains(port))) {
             return false;

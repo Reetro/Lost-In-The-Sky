@@ -179,5 +179,15 @@
   "item.lost_in_the_sky.ai_remote.linked": "Linked: right-click to open its graph",
   "message.lost_in_the_sky.ai_remote.linked": "AI Remote linked to this AI Controller",
   "message.lost_in_the_sky.ai_remote.not_linked": "Right-click an AI Controller with the remote to link it first",
-  "message.lost_in_the_sky.ai_remote.unreachable": "Can't reach the linked AI Controller: it's gone, unloaded or in another dimension"
+  "message.lost_in_the_sky.ai_remote.unreachable": "Can't reach the linked AI Controller: it's gone, unloaded or in another dimension",
+  "node.lost_in_the_sky.custom_event": "Custom Event",
+  "node.lost_in_the_sky.custom_event.text": "Runs when Call Event names it",
+  "node.lost_in_the_sky.custom_event.branch.call": "On Call",
+  "node.lost_in_the_sky.call_event": "Call Event",
+  "node.lost_in_the_sky.call_event.text": "Runs the Custom Event named",
+  "gui.lost_in_the_sky.graph.type.any": "Any",
+  "gui.lost_in_the_sky.graph.wire_in": "(wire in)",
+  "gui.lost_in_the_sky.graph.event_name.taken": "Another event has that name",
+  "gui.lost_in_the_sky.graph.event_name.task": "A task has that name",
+  "gui.lost_in_the_sky.graph.event_name.empty": "It needs a name"
 }

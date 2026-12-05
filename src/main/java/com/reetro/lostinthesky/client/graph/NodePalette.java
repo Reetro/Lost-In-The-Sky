@@ -33,19 +33,17 @@ final class NodePalette implements Popup {
     private static final int TEXT = 0xFFE0E6F0;
     private static final int DIM_TEXT = 0xFF98A2B8;
 
-    private record Entry(NodeTypes.NodeType type, String title) {
-    }
 
     /** @param node null: the category's heading */
-    private record Row(NodeKind kind, Entry node) {
+    private record Row(NodeKind kind, NodeEntry node) {
     }
 
     private final ScrollList list = new ScrollList(ROW);
-    private final List<Entry> entries;
+    private final List<NodeEntry> entries;
     private final List<Row> rows = new ArrayList<>();
     /** The categories that are open. Belongs to the editor, so it's remembered. */
     private final Set<NodeKind> open;
-    private final Consumer<NodeTypes.NodeType> picked;
+    private final Consumer<NodeEntry> picked;
     private final EditBox search;
     private final int left;
     private final int top;
@@ -60,11 +58,10 @@ final class NodePalette implements Popup {
      * @param picked gets the node that was picked
      */
     NodePalette(Font font, Set<NodeKind> open, int mouseX, int mouseY, int minX, int minY, int maxX, int maxY,
-                Consumer<NodeTypes.NodeType> picked) {
+                com.reetro.lostinthesky.ai.graph.GraphModel graph, Consumer<NodeEntry> picked) {
         this.open = open;
         this.picked = picked;
-        entries = NodeTypes.all().stream().map(type -> new Entry(type, NodeText.title(type.type()).getString()))
-                .sorted(Comparator.comparing(Entry::title, String.CASE_INSENSITIVE_ORDER)).toList();
+        entries = NodeEntry.all(graph);
         int height = Math.min(HEIGHT, maxY - minY);
         left = Math.max(minX, Math.min(mouseX, maxX - WIDTH));
         top = Math.max(minY, Math.min(mouseY, maxY - height));
@@ -99,7 +96,7 @@ final class NodePalette implements Popup {
             if (!kind.listed()) {
                 continue;
             }
-            List<Entry> found = entries.stream().filter(node -> node.type().kind() == kind
+            List<NodeEntry> found = entries.stream().filter(node -> node.type().kind() == kind
                     && node.title().toLowerCase(Locale.ROOT).contains(wanted)).toList();
             if (!found.isEmpty()) {
                 rows.add(new Row(kind, null));
@@ -173,7 +170,7 @@ final class NodePalette implements Popup {
         if (row >= 0) {
             Row clicked = rows.get(row);
             if (clicked.node() != null) {
-                picked.accept(clicked.node().type());
+                picked.accept(clicked.node());
                 return true;
             }
             if (!searching()) {

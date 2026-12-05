@@ -23,8 +23,8 @@ import org.joml.Vector3dc;
  * its own copy ({@link GraphFormat#read}).
  */
 public final class GraphRunner {
-    /** Events waiting for their turn; more are dropped. */
-    private static final int MAX_WAITING = 16;
+    /** Events of one node waiting for their turn; more are dropped (so one can't crowd out the others). */
+    private static final int MAX_WAITING = 4;
 
     /** An event that happened: whose, which pin, and its outputs as they were then. */
     private record Fired(EventNode node, int branch, List<GraphVariable> outputs) {
@@ -90,10 +90,11 @@ public final class GraphRunner {
         }
         for (EventNode event : events) {
             int branch = event.pollFor(ai);
-            if (branch >= 0 && branch < event.branches().size() && waiting.size() < MAX_WAITING) {
+            if (branch >= 0 && branch < event.branches().size()
+                    && waiting.stream().filter(fired -> fired.node() == event).count() < MAX_WAITING) {
                 List<GraphVariable> outputs = new ArrayList<>();
                 for (OutputPort output : event.outputs()) {
-                    GraphVariable copy = new GraphVariable(output.id(), output.type());
+                    GraphVariable copy = new GraphVariable(output.id(), output.value().type());
                     copy.setValue(output.value());
                     outputs.add(copy);
                 }
@@ -106,7 +107,7 @@ public final class GraphRunner {
             if (running.stream().noneMatch(run -> run.fired.node() == fired.node())) {
                 next.remove();
                 for (int i = 0; i < fired.outputs().size(); i++) {
-                    fired.node().outputs().get(i).value().setValue(fired.outputs().get(i));
+                    fired.node().outputs().get(i).set(fired.outputs().get(i));
                 }
                 running.add(new Run(fired));
             }
@@ -167,7 +168,7 @@ public final class GraphRunner {
      * What nodes are given during a tick: everything goes through to the real context, except that only the first call
      * that moves the vehicle each tick does. A new {@link AiContext} method has to be passed on here too.
      */
-    private static final class Lane implements AiContext {
+    private final class Lane implements AiContext {
         private final AiContext ai;
         private boolean moved;
 

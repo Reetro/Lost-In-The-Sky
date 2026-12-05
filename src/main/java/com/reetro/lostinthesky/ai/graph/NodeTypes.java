@@ -13,7 +13,8 @@ public final class NodeTypes {
     private static final Pattern TYPE = Pattern.compile("([a-z0-9_]{1,50}:)?[a-z0-9_]{1,50}");
 
     /** @param factory makes a new one each time */
-    public record NodeType(String type, NodeKind kind, Supplier<AiNode> factory) {
+    /** @param listed it's in the Nodes panel ({@link AiNode#inPalette()}) */
+    public record NodeType(String type, NodeKind kind, Supplier<AiNode> factory, boolean listed) {
     }
 
     private static volatile Map<String, NodeType> types = Map.of();
@@ -30,7 +31,7 @@ public final class NodeTypes {
         if (example.kind() == null || example.kind() == NodeKind.ROOT) { // the graph makes its own
             throw new IllegalArgumentException("bad kind " + example.kind());
         }
-        return new NodeType(example.type(), example.kind(), factory);
+        return new NodeType(example.type(), example.kind(), factory, example.kind().listed() && example.inPalette());
     }
 
     /** Answers the one already there instead if its type is taken. */

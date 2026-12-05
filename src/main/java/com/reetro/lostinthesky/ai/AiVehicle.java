@@ -184,9 +184,16 @@ final class AiVehicle {
         return List.copyOf(controls.keySet());
     }
 
+    /**
+     * By the block, not its block entity: just after a world (or a ship) loads, the blocks can be there before their
+     * block entities, and a speed controller missing its for a moment would be unlinked for good.
+     */
     private boolean isControl(BlockPos pos) {
-        return level() != null && (level().getBlockState(pos).getBlock() instanceof AiRedstoneEmitterBlock
-                || level().getBlockEntity(pos) instanceof AiSpeedControllerBlockEntity);
+        if (level() == null) {
+            return false;
+        }
+        var block = level().getBlockState(pos).getBlock();
+        return block instanceof AiRedstoneEmitterBlock || block instanceof AiSpeedControllerBlock;
     }
 
     /** Blocks on this vehicle that can be linked. */

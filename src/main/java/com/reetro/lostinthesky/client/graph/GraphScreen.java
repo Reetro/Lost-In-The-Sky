@@ -94,7 +94,7 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
             popup = opened;
         }
     });
-    private final NodePanel nodes = new NodePanel();
+    private final NodePanel nodes = new NodePanel(canvas::graph);
     /** The side panels' widths, dragged by their inner edges. Kept while the game runs. */
     private static int leftWidth = NodePanel.WIDTH;
     private static int rightWidth = VariablesPanel.WIDTH;
@@ -134,7 +134,8 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
     public GraphScreen(AiControllerMenu menu, Inventory inventory, Component title) {
         super(title);
         this.menu = menu;
-        canvas.setRenamer((node, x, y) -> popup = new RenamePopup(font, node, x, y, width, height, () -> canvas.refresh(font)));
+        canvas.setRenamer((node, x, y) -> popup = new RenamePopup(font, canvas.graph(), node, x, y, width, height,
+                () -> canvas.refresh(font)));
         byte[] saved = menu.savedGraph();
         if (saved.length > 0) {
             try {
@@ -360,24 +361,19 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
         // Its top left node to the mouse, or to the middle of the view if the mouse isn't on the canvas.
         double screenX = canvas.contains(lastMouseX, lastMouseY) ? lastMouseX : (leftWidth + canvasRight()) * 0.5;
         double screenY = canvas.contains(lastMouseX, lastMouseY) ? lastMouseY : (TOOLBAR + height - STATUS_BAR) * 0.5;
-        int minX = Integer.MAX_VALUE;
-        int minY = Integer.MAX_VALUE;
-        for (AiNode node : copied.nodes()) {
-            if (node != copied.root()) {
-                minX = Math.min(minX, node.x());
-                minY = Math.min(minY, node.y());
-            }
-        }
-        int dx = snap(canvas.camera.toGraphX(screenX)) - minX;
-        int dy = snap(canvas.camera.toGraphY(screenY)) - minY;
+        int[] topLeft = GraphClipboard.topLeft(copied);
+        int dx = snap(canvas.camera.toGraphX(screenX)) - topLeft[0];
+        int dy = snap(canvas.camera.toGraphY(screenY)) - topLeft[1];
         int before = canvas.graph().variables().size();
         List<AiNode> added = GraphClipboard.paste(canvas.graph(), copied, dx, dy);
+        added.forEach(node -> EventNames.makeFree(canvas.graph(), node));
         canvas.refresh(font);
         canvas.select(added);
         if (canvas.graph().variables().size() != before) {
             variables.rebuild();
         }
-        say(added.size() < copied.nodes().size() - 1 ? "pasted_some" : "pasted", added.size());
+        long wanted = copied.nodes().stream().filter(node -> node != copied.root() && !GraphClipboard.isReference(node)).count();
+        say(added.size() < wanted ? "pasted_some" : "pasted", added.size());
     }
 
     // ---------------------------------------------------------------- undo
@@ -453,8 +449,12 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
      */
     private void openPaletteFor(double mouseX, double mouseY, boolean above, java.util.function.Consumer<AiNode> added) {
         popup = new NodePalette(font, openCategories, (int) mouseX, (int) mouseY, 0, TOOLBAR, canvasRight(),
-                height - STATUS_BAR, type -> {
-                    AiNode node = addNode(type, canvas.camera.toGraphX(mouseX), canvas.camera.toGraphY(mouseY));
+                height - STATUS_BAR, canvas.graph(), entry -> {
+                    AiNode node = addNode(entry.type(), canvas.camera.toGraphX(mouseX), canvas.camera.toGraphY(mouseY));
+                    if (node != null && entry.event() != null) {
+                        canvas.graph().link(node, entry.event()); // a Call Event, to its Custom Event
+                        canvas.refresh(font);
+                    }
                     if (node != null) {
                         if (above) {
                             canvas.placeAbove(node, canvas.camera.toGraphY(mouseY));
@@ -469,6 +469,7 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
     private AiNode addNode(NodeTypes.NodeType type, double x, double y) {
         AiNode node = type.factory().get();
         if (canvas.graph().add(node, snap(x), snap(y))) {
+            EventNames.makeFree(canvas.graph(), node);
             canvas.refresh(font);
             return node;
         }
@@ -705,14 +706,20 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
         }
         if (nodes.isPressed() && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             boolean dragged = nodes.isDragging();
-            NodeTypes.NodeType type = nodes.release();
-            if (type != null && dragged && canvas.contains(mouseX, mouseY)) {
-                addNode(type, canvas.camera.toGraphX(mouseX), canvas.camera.toGraphY(mouseY));
-            } else if (type != null && !dragged) {
+            NodePanel.Picked picked = nodes.release();
+            AiNode added = null;
+            if (picked != null && dragged && canvas.contains(mouseX, mouseY)) {
+                added = addNode(picked.type(), canvas.camera.toGraphX(mouseX), canvas.camera.toGraphY(mouseY));
+            } else if (picked != null && !dragged) {
                 // Only clicked: in the middle of what's in view.
                 double middleX = (leftWidth + canvasRight()) * 0.5;
                 double middleY = (TOOLBAR + height - STATUS_BAR) * 0.5;
-                addNode(type, canvas.camera.toGraphX(middleX), canvas.camera.toGraphY(middleY));
+                added = addNode(picked.type(), canvas.camera.toGraphX(middleX), canvas.camera.toGraphY(middleY));
+            }
+            if (added != null && picked.event() != null) {
+                // A Call Event: to the Custom Event it was listed for.
+                canvas.graph().link(added, picked.event());
+                canvas.refresh(font);
             }
             return true;
         }

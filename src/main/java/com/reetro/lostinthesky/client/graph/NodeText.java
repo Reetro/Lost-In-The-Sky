@@ -74,6 +74,7 @@ final class NodeText {
             case NUMBER -> 0xFF4FAE5A;
             case STRING -> 0xFFC85BA8;
             case WORLD_REF -> 0xFF3F8FD9;
+            case ANY -> 0xFFB8C0D0;
         };
     }
 }

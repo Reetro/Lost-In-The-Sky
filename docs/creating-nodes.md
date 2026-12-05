@@ -319,7 +319,12 @@ Declared like ports, in field initializers or the constructor; the editor draws 
 
 Extend `EventNode` (kind `EVENT`: no top pin, so never under the Root). Its `poll(ai)` is called every tick the graph
 runs; answer the bottom pin to run, or `-1`. Set outputs before answering: they're kept with the event until it runs.
-`CollisionNode` is the example.
+`CollisionNode` is the example. `CustomEventNode` never fires by itself: it's a named piece of graph, and a Call Event made from it runs its nodes in
+place, like a task (`CallEventNode`, which points at it with `AiNode#linked`; the Nodes panel lists one for each Custom
+Event in the graph).
+
+A port or output of type `VariableType.ANY` is a wildcard: any variable or output can be wired to it, and the value keeps
+its own type (check `value.type()` before reading it).
 
 ## How a graph runs
 
@@ -340,7 +345,7 @@ has controls:
 - The order of children is fixed when the graph is loaded: moving nodes on the canvas changes it once the graph is saved.
 - **Events** (`EventNode`, palette category Events) are always on. When one fires, what's under that pin runs left to
   right, like a Sequence, **alongside** the main tree, which carries on. An event node firing again while its last one
-  is still running waits its turn (at most 16 wait).
+  is still running waits its turn (at most 4 per event node, so one can't crowd out the others).
 - **Only one thing moves the vehicle each tick:** events first (oldest first), then the main tree. Once something has
   called `holdStill` or `driveTo` in a tick, later calls that tick do nothing (`driveTo` answers `false`).
 - **If** (Flow) has True and False bottom pins, each taking **one** node (connecting another replaces it; put a

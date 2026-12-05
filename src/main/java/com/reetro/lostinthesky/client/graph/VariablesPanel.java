@@ -123,7 +123,7 @@ final class VariablesPanel {
                     numberBox(variable.vector().x(), x -> variable.setVector(x, variable.vector().y(), variable.vector().z())),
                     numberBox(variable.vector().y(), y -> variable.setVector(variable.vector().x(), y, variable.vector().z())),
                     numberBox(variable.vector().z(), z -> variable.setVector(variable.vector().x(), variable.vector().y(), z)));
-            case BOOLEAN, WORLD_REF -> List.of();
+            case BOOLEAN, WORLD_REF, ANY -> List.of();
         };
     }
 
@@ -389,6 +389,9 @@ final class VariablesPanel {
     private DropdownMenu addMenu() {
         List<DropdownMenu.Item> items = new ArrayList<>();
         for (VariableType type : VariableType.values()) {
+            if (type == VariableType.ANY) {
+                continue; // only for pins
+            }
             items.add(new DropdownMenu.Item(NodeText.type(type), () -> add(type), false));
         }
         int width = 0;

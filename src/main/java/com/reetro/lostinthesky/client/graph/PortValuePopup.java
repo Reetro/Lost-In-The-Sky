@@ -46,6 +46,7 @@ final class PortValuePopup implements Popup {
             case STRING -> 140;
             case VECTOR3 -> 150;
             case WORLD_REF -> 175;
+            case ANY -> 60;
             case BOOLEAN -> 60;
         };
         int inner = width - PADDING * 2;
@@ -59,7 +60,7 @@ final class PortValuePopup implements Popup {
                         ValueBoxes.number(font, each, HEIGHT, value.vector().y(), v -> value.setVector(value.vector().x(), v, value.vector().z())),
                         ValueBoxes.number(font, each, HEIGHT, value.vector().z(), v -> value.setVector(value.vector().x(), value.vector().y(), v)));
             }
-            case BOOLEAN, WORLD_REF -> List.of();
+            case BOOLEAN, WORLD_REF, ANY -> List.of();
         };
         left = Math.max(2, Math.min(x, screenWidth - width - 2));
         top = Math.max(2, Math.min(y, screenHeight - HEIGHT - PADDING * 2 - 2));
