@@ -1,8 +1,8 @@
 # Creating new nodes
 
 To add a node to the AI Controller's graph editor, write **one class** and give it **a name**. There's no list to add it
-to: every class that inherits from `AiNode` is found when the game starts and put in the palette (right-click the
-canvas).
+to: every class that inherits from `AiNode` is found when the game starts and put in the **Nodes**
+panel on the left of the editor.
 
 The example is **Wait**: it holds still for five seconds, then it's done.
 
@@ -62,9 +62,9 @@ In `src/main/resources/assets/lost_in_the_sky/lang/en_us.json`:
 
 The first is its title, the second the line under it. Another mod's node is `node.theirmod.wait`.
 
-That's all. Run `./gradlew runClient`, right-click an AI Controller on a ship, then right-click the canvas. Open
-**Tasks** or type part of its name, and click it: it's put where you right-clicked. Saving to files and codes works by
-itself.
+That's all. Run `./gradlew runClient`, right-click an AI Controller on a ship, and find it in the **Nodes** panel on
+the left of the editor: open **Tasks** or type part of its name in the search box, then drag it onto the canvas (or click
+it to put it in the middle of the view). Saving to files and codes works by itself.
 
 ## The logic
 
@@ -322,7 +322,7 @@ The editor is still being built (plan: "AI graph editor" at the end of `TODO.md`
 
 | Part | State |
 |---|---|
-| Finding nodes, the palette, adding them to the canvas | Works |
+| Finding nodes, the Nodes panel, adding them to the canvas | Works |
 | Variables, variable nodes, wiring them into ports | Works |
 | Saving to files and codes | Works |
 | Saved on the controller (when the editor closes) | Works |

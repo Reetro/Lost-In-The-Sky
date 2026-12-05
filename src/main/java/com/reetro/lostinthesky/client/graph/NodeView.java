@@ -20,8 +20,12 @@ import org.jetbrains.annotations.Nullable;
  * pin on the left.
  */
 final class NodeView {
-    /** Below this zoom text can't be read, so it isn't drawn. */
-    private static final double MIN_TEXT_ZOOM = 0.5;
+    /**
+     * Below this zoom the smaller text (description, ports, values) can't be read, so it isn't drawn; titles are drawn at
+     * every zoom, so nodes can still be told apart zoomed right out. Zoom goes in steps of 1.15x, so the "50%" step is
+     * really 0.497: with this the smaller text shows down to the "38%" step and goes at "33%".
+     */
+    private static final double MIN_TEXT_ZOOM = 0.34;
     /** Widths are multiples of twice the grid, so both edges of a node on the grid are on it too. */
     private static final int WIDTH_STEP = GraphCanvas.GRID * 2;
     private static final int MIN_WIDTH = 96;
@@ -199,16 +203,14 @@ final class NodeView {
         if (isVariable()) {
             VariableType type = variableType();
             graphics.fill(x0 + 1, y0 + 1, x1 - 1, y1 - 1, type == null ? NodeText.color(node.kind()) : NodeText.color(type));
-            if (words) {
-                graphics.drawString(font, title, x0 + PADDING, y0 + 4, TITLE, false);
-            }
+            graphics.drawString(font, title, x0 + PADDING, y0 + 4, TITLE, false);
             drawPin(graphics, x0, y0 + HEADER / 2, type == null ? PIN_COLOR : NodeText.color(type), true);
             return;
         }
         graphics.fill(x0 + 1, y0 + 1, x1 - 1, y0 + HEADER, NodeText.color(node.kind()));
         graphics.fill(x0 + 1, y0 + HEADER, x1 - 1, y1 - 1, BODY);
+        graphics.drawString(font, title, x0 + PADDING, y0 + 4, TITLE, false);
         if (words) {
-            graphics.drawString(font, title, x0 + PADDING, y0 + 4, TITLE, false);
             graphics.drawString(font, text, x0 + PADDING, y0 + HEADER + 3, TEXT, false);
         }
         for (int i = 0; i < ports.size(); i++) {

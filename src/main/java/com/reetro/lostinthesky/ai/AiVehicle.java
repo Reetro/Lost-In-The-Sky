@@ -32,8 +32,9 @@ import org.joml.Vector3dc;
 
 /**
  * The body an {@link AiBrain} works with: knows its controls, how it's moving, how big it is and how to get somewhere.
- * Decides nothing. It knows nothing about engines, balloons or wheels either: {@link Pilot} works out what each control
- * does while it drives (no learning phase) and uses them, and {@link PathFollower} goes round obstacles.
+ * Decides nothing. It knows nothing about engines, balloons or wheels either: {@link ControlLearner} finds out what
+ * each control does (by itself, the first time it's switched on and whenever its links change), {@link Pilot} uses them
+ * and {@link PathFollower} goes round obstacles.
  */
 final class AiVehicle {
     static final int MAX_LINKS = 64;
@@ -48,6 +49,7 @@ final class AiVehicle {
     private final AiControllerBlockEntity controller;
     /** By where they are (plot coordinates, so they move with the vehicle). */
     private final Map<BlockPos, Control> controls = new LinkedHashMap<>();
+    private final ControlLearner learner = new ControlLearner();
     private final Pilot pilot = new Pilot();
     private final PathFollower navigator = new PathFollower();
     @Nullable
@@ -59,6 +61,8 @@ final class AiVehicle {
     private double halfHeight;
     private double lean;
     private boolean locked;
+    /** Its front is the side away from the controller's shaft, not the shaft side (the editor's Front button). */
+    private boolean frontFlipped;
     /** Its controls are being worked, and have to be set; otherwise they're left as they are. */
     private boolean active;
     private boolean outputsOn;
@@ -126,9 +130,21 @@ final class AiVehicle {
         return pilot.canTurn();
     }
 
-    /** How many controls it isn't sure about yet. */
-    int unknownControls() {
-        return (int) controls.values().stream().filter(control -> !control.learned).count();
+    /** What it knows and does, for {@code /shipai}. */
+    List<String> report() {
+        List<String> lines = new ArrayList<>();
+        if (learning()) {
+            lines.add("testing control " + learned() + " of " + learnTotal());
+        }
+        lines.add(String.format(java.util.Locale.ROOT, "pilot: move %s, fly %s, turn %s, parked %s | on ground %s, speed %.1f %.1f %.1f, turning %.2f",
+                pilot.canMove(), pilot.canFly(), pilot.canTurn(), pilot.parked(), motion.onGround,
+                motion.speed[0], motion.speed[1], motion.speed[2], motion.speed[Motion.YAW]));
+        controls.forEach((pos, c) -> lines.add(String.format(java.util.Locale.ROOT,
+                "%s %s: value %.2f actual %.2f | %s%s | effect (%.1f, up %.1f, %.1f, turn %.2f)%s lag %.1f",
+                c.min < 0.0 ? "shaft" : "redstone", pos.subtract(controller.getBlockPos()).toShortString(), c.value, c.actual,
+                c.learned ? "known" : "unknown", c.brakes() ? ", brakes" : "", c.effect[0], c.effect[1], c.effect[2], c.effect[3],
+                c.learnedSpeed != 0.0 ? String.format(java.util.Locale.ROOT, " on the move at %.1f", c.learnedSpeed) : "", c.lag)));
+        return lines;
     }
 
     /** It found no way all the way to where it's going. */
@@ -207,6 +223,7 @@ final class AiVehicle {
     }
 
     private void linksChanged() {
+        learner.cancel();
         controller.sendData();
         controller.setChanged();
     }
@@ -229,10 +246,12 @@ final class AiVehicle {
         list = new ArrayList<>(controls.values());
         motion = new Motion(subLevel.logicalPose().orientation(), velocity, spin);
         motion.onGround = onGround(level(), subLevel);
-        Direction forward = facing();
+        Direction forward = frontFlipped ? facing().getOpposite() : facing();
         pilot.setHint(forward.getStepX(), forward.getStepZ());
         pilot.observe(motion, list, TICK);
-        pilot.survey(list);
+        if (!needsToLearn()) {
+            pilot.survey(list);
+        }
         active = true;
     }
 
@@ -324,6 +343,7 @@ final class AiVehicle {
 
     /** Everything off. */
     void shutDown() {
+        learner.cancel();
         pilot.reset();
         forgetRoute();
         for (Control control : controls.values()) {
@@ -350,6 +370,38 @@ final class AiVehicle {
     void allOff() {
         outputsOn = false;
         controls.keySet().forEach(pos -> output(pos, 0.0));
+    }
+
+    // ---------------------------------------------------------------- learning
+
+    boolean learning() {
+        return learner.running();
+    }
+
+    /** Which control it's learning, from 1. */
+    int learned() {
+        return learner.done();
+    }
+
+    int learnTotal() {
+        return learner.total();
+    }
+
+    boolean needsToLearn() {
+        return learner.running() || controls.values().stream().anyMatch(control -> !control.learned);
+    }
+
+    /** Tries out its controls. True if that was the last of it. */
+    boolean learn() {
+        if (!learner.running()) {
+            learner.start(list);
+        }
+        learner.update(motion, list, pilot, TICK);
+        if (!learner.running()) {
+            forgetRoute();
+            return true;
+        }
+        return false;
     }
 
     // ---------------------------------------------------------------- insides
@@ -394,10 +446,11 @@ final class AiVehicle {
         }
     }
 
-    private void output(BlockPos pos, double value) {
+    /** Sets a control's block. Returns what it was really set to (a speed controller may refuse to switch yet). */
+    private double output(BlockPos pos, double value) {
         Level level = level();
         if (level == null || !level.isLoaded(pos)) {
-            return;
+            return Double.NaN;
         }
         if (level.getBlockEntity(pos) instanceof AiSpeedControllerBlockEntity speed) {
             if (value == 0.0) {
@@ -405,12 +458,31 @@ final class AiVehicle {
             } else {
                 speed.setSpeedShare(value);
             }
-        } else {
-            AiRedstoneEmitterBlock.set(level, pos, (int) Math.round(Mth.clamp(value, 0.0, 1.0) * 15.0));
+            return speed.speedShare();
         }
+        int power = (int) Math.round(Mth.clamp(value, 0.0, 1.0) * 15.0);
+        AiRedstoneEmitterBlock.set(level, pos, power);
+        return power / 15.0;
     }
 
     // ---------------------------------------------------------------- saving and sync
+
+    boolean frontFlipped() {
+        return frontFlipped;
+    }
+
+    /**
+     * Swaps its front and back. What it learned still holds, except what only works on the move: that was measured
+     * against speed forward, which now has the other sign.
+     */
+    void flipFront() {
+        frontFlipped = !frontFlipped;
+        for (Control control : controls.values()) {
+            control.learnedSpeed = -control.learnedSpeed;
+        }
+        pilot.reset();
+        forgetRoute();
+    }
 
     private Direction facing() {
         return controller.getBlockState().getValue(AiControllerBlock.HORIZONTAL_FACING);
@@ -423,21 +495,19 @@ final class AiVehicle {
     void write(CompoundTag tag, boolean clientPacket) {
         BlockPos origin = controller.getBlockPos();
         tag.putInt("links_facing", facing().get2DDataValue());
+        tag.putBoolean("front_flipped", frontFlipped);
         ListTag list = new ListTag();
         controls.forEach((pos, control) -> {
             CompoundTag entry = new CompoundTag();
             entry.putLong("offset", pos.subtract(origin).asLong());
             entry.putDouble("min", control.min);
-            if (!clientPacket && (control.learned || control.knowsUp || control.liftless)) {
+            if (!clientPacket && control.learned) {
                 for (int axis = 0; axis < Motion.AXES; axis++) {
                     entry.putDouble("effect" + axis, control.effect[axis]);
-                    entry.putDouble("speed_effect" + axis, control.speedEffect[axis]);
                 }
                 entry.putDouble("lag_seconds", control.lag);
-                entry.putBoolean("learned", control.learned);
-                entry.putBoolean("knows_moving", control.knowsMoving);
-                entry.putBoolean("knows_up", control.knowsUp);
-                entry.putBoolean("liftless", control.liftless);
+                entry.putDouble("learned_forward_speed", control.learnedSpeed);
+                entry.putDouble("slows", control.slows);
                 entry.putDouble("actual", control.actual);
                 entry.putDouble("value", control.value);
             }
@@ -449,6 +519,7 @@ final class AiVehicle {
     void read(CompoundTag tag, boolean clientPacket) {
         BlockPos origin = controller.getBlockPos();
         // The client may not know yet which way it faces, and is never sent anything that has been turned.
+        frontFlipped = tag.getBoolean("front_flipped");
         int turns = clientPacket || !tag.contains("links_facing") ? 0
                 : Math.floorMod(facing().get2DDataValue() - tag.getInt("links_facing"), 4);
         Rotation rotation = Rotation.values()[turns]; // in order, a quarter turn clockwise each
@@ -457,43 +528,25 @@ final class AiVehicle {
         for (int i = 0; i < Math.min(list.size(), MAX_LINKS); i++) {
             CompoundTag entry = list.getCompound(i);
             Control control = new Control(entry.getDouble("min"));
-            if (entry.contains("learned")) {
+            // "lag" is what versions that misread redstone saved: learn again.
+            // A nonzero "learned_speed" was measured when forward was the other way: learn again.
+            // "knows_up" is from the version that learned while flying, which could learn things backwards: learn again.
+            if (entry.contains("lag_seconds") && entry.getDouble("learned_speed") == 0.0 && !entry.contains("knows_up")) {
                 for (int axis = 0; axis < Motion.AXES; axis++) {
                     control.effect[axis] = entry.getDouble("effect" + axis);
-                    control.speedEffect[axis] = entry.getDouble("speed_effect" + axis);
                 }
-                control.learned = entry.getBoolean("learned");
-                control.knowsMoving = entry.getBoolean("knows_moving");
-                control.knowsUp = entry.getBoolean("knows_up");
-                control.liftless = entry.getBoolean("liftless");
-            } else if (entry.contains("slows") && entry.getDouble("learned_speed") == 0.0) {
-                // From the learning phase there used to be. What only worked on the move was measured at one speed.
-                double speed = entry.getDouble("learned_forward_speed");
-                for (int axis = 0; axis < Motion.AXES; axis++) {
-                    double effect = entry.getDouble("effect" + axis);
-                    if (speed == 0.0) {
-                        control.effect[axis] = effect;
-                    } else {
-                        control.speedEffect[axis] = effect / speed;
-                    }
-                }
-                control.learned = true;
-                control.knowsMoving = speed != 0.0;
-                control.knowsUp = true; // it was tried off the ground
-            }
-            // Anything else (older saves) is learned again while it drives.
-            if (control.learned || control.knowsUp) {
                 for (int turn = 0; turn < turns; turn++) {
                     double x = control.effect[0];
                     control.effect[0] = -control.effect[2];
                     control.effect[2] = x;
-                    x = control.speedEffect[0];
-                    control.speedEffect[0] = -control.speedEffect[2];
-                    control.speedEffect[2] = x;
                 }
                 control.lag = entry.getDouble("lag_seconds");
+                control.learnedSpeed = entry.getDouble("learned_forward_speed");
+                control.slows = entry.getDouble("slows");
                 control.actual = entry.getDouble("actual");
                 control.value = entry.getDouble("value");
+                // Saved before brakes were told from steering: learn again.
+                control.learned = control.learnedSpeed == 0.0 || entry.contains("slows");
             }
             // "pos" is from before links were saved relative to the controller.
             BlockPos pos = entry.contains("offset")

@@ -20,7 +20,7 @@ import org.jetbrains.annotations.Nullable;
  * It only stays open while the controller is still on a physics object and the player is in reach.
  */
 public class AiControllerMenu extends AbstractContainerMenu {
-    public static final int DATA_COUNT = 9;
+    public static final int DATA_COUNT = 11;
     private static final double MAX_REACH_SQR = 8.0 * 8.0;
     /** A little further than the menu stays open, for a graph sent just as it was closed. */
     static final double SAVE_REACH = 10.0;
@@ -84,9 +84,18 @@ public class AiControllerMenu extends AbstractContainerMenu {
         return data.get(7) != 0;
     }
 
-    /** Controls it isn't sure about yet; it tries them out as it drives. */
-    public int unknownControls() {
+    /** Which control it's testing, from 1, or 0 if it isn't. */
+    public int learning() {
         return data.get(8);
+    }
+
+    public int learnTotal() {
+        return data.get(9);
+    }
+
+    /** Its front is the side away from the shaft. */
+    public boolean frontFlipped() {
+        return data.get(10) != 0;
     }
 
     /** Client side: the graph it had when it was opened, as {@code GraphFormat} bytes; empty if it had none. */

@@ -19,6 +19,7 @@ final class AiBehaviors {
                 when(brain -> !brain.canRun(), always(AiBehaviors::shutDown)),
                 when(brain -> brain.vehicle.locked(), always(AiBehaviors::leaveAlone)),
                 sequence(once(brain -> brain.vehicle.sense()), selector(
+                        when(brain -> brain.vehicle.needsToLearn(), always(AiBehaviors::learn)),
                         when(brain -> !brain.vehicle.hasControls(), sequence(once(brain -> {
                             brain.explain("no_controls");
                             brain.stopGraph();
@@ -38,6 +39,20 @@ final class AiBehaviors {
         brain.stopGraph();
         brain.explain("locked");
         brain.vehicle.leaveAlone();
+    }
+
+    /**
+     * Tries out its controls, which it does by itself whenever one isn't known: the first time it's switched on, and
+     * after its links change. The graph waits; it starts from the root afterwards.
+     */
+    private static void learn(AiBrain brain) {
+        brain.stopGraph();
+        brain.explain("learning", brain.vehicle.learned(), brain.vehicle.learnTotal());
+        brain.tellNearby("learning", brain.vehicle.learned(), brain.vehicle.learnTotal());
+        if (brain.vehicle.learn()) {
+            brain.changed();
+            brain.tellNearby("learned");
+        }
     }
 
     // ---------------------------------------------------------------- things to do

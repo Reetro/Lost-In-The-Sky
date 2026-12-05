@@ -84,6 +84,24 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
             popup = opened;
         }
     });
+    private final NodePanel nodes = new NodePanel();
+    /** The side panels' widths, dragged by their inner edges. Kept while the game runs. */
+    private static int leftWidth = NodePanel.WIDTH;
+    private static int rightWidth = VariablesPanel.WIDTH;
+    private static final int MIN_LEFT = 80;
+    /** Its variables' Pick, Nearby and Clear buttons need the room. */
+    private static final int MIN_RIGHT = 150;
+    /** The canvas keeps at least this much between them. */
+    private static final int MIN_CANVAS = 120;
+    /** How far from a panel's edge it can be grabbed. */
+    private static final int EDGE_GRAB = 3;
+    private static final int EDGE_HIGHLIGHT = 0xFFA9BCE0;
+
+    private enum Edge { LEFT, RIGHT }
+
+    /** The panel edge being dragged, if one is. */
+    @Nullable
+    private Edge resizing;
     private final GraphHistory history = new GraphHistory();
     /** Its saved graph couldn't be read, so closing mustn't save over it. */
     private boolean unreadable;
@@ -91,6 +109,8 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
     private byte[] lastSaved;
     @Nullable
     private Button onOffButton;
+    @Nullable
+    private Button frontButton;
     private final GraphFiles files;
     @Nullable
     private Popup popup;
@@ -126,8 +146,8 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
     protected void init() {
         popup = null;
         addToolbar();
-        canvas.setBounds(0, TOOLBAR, canvasRight(), height - STATUS_BAR);
-        variables.setBounds(font, canvasRight(), TOOLBAR, width, height - STATUS_BAR);
+        resizing = null;
+        layOut();
         canvas.refresh(font);
         record();
     }
@@ -146,6 +166,14 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
         int onOffWidth = Math.max(buttonWidth(on), buttonWidth(off));
         int x = width - BUTTON_GAP - onOffWidth;
         onOffButton = addButton(menu.isOn() ? off : on, x, onOffWidth, () -> click(AiControllerBlockEntity.BUTTON_ON_OFF));
+        Component shaftFront = Component.translatable("gui.lost_in_the_sky.graph.front_shaft");
+        Component otherFront = Component.translatable("gui.lost_in_the_sky.graph.front_other");
+        int frontWidth = Math.max(buttonWidth(shaftFront), buttonWidth(otherFront));
+        x -= BUTTON_GAP + frontWidth;
+        frontButton = addButton(menu.frontFlipped() ? otherFront : shaftFront, x, frontWidth,
+                () -> click(AiControllerBlockEntity.BUTTON_FRONT));
+        frontButton.setTooltip(net.minecraft.client.gui.components.Tooltip.create(
+                Component.translatable("gui.lost_in_the_sky.graph.front.tooltip")));
         x -= BUTTON_GAP + buttonWidth(center);
         addButton(center, x, buttonWidth(center), canvas.camera::reset);
         updateButtons();
@@ -208,6 +236,11 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
         }
         onOffButton.setMessage(Component.translatable("gui.lost_in_the_sky.graph." + (menu.isOn() ? "turn_off" : "turn_on")));
         onOffButton.active = menu.onShip();
+        if (frontButton != null) {
+            frontButton.setMessage(Component.translatable(
+                    "gui.lost_in_the_sky.graph." + (menu.frontFlipped() ? "front_other" : "front_shaft")));
+            frontButton.active = menu.onShip();
+        }
     }
 
     /** What the controller is doing, or why it isn't, and whether that's a problem. */
@@ -224,9 +257,9 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
             key = "locked";
         } else if (menu.linkCount() == 0) {
             key = "no_controls";
-        } else if (menu.unknownControls() > 0 && (!menu.canMove() || !menu.canTurn())) {
-            key = "finding_out"; // tries them as it goes
-            values = new Object[]{menu.unknownControls()};
+        } else if (menu.learning() > 0) {
+            key = "learning"; // it does that by itself, the first time and after links change
+            values = new Object[]{menu.learning(), menu.learnTotal()};
         } else if (!menu.canMove()) {
             key = "cant_move";
         } else if (!menu.canTurn()) {
@@ -248,7 +281,7 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
 
     private boolean statusIsProblem() {
         return !menu.onShip() || !menu.powered() || menu.isOn() && (menu.locked() || menu.linkCount() == 0
-                || menu.unknownControls() == 0 && (!menu.canMove() || !menu.canTurn()));
+                || menu.learning() == 0 && (!menu.canMove() || !menu.canTurn()));
     }
 
     private int buttonWidth(Component label) {
@@ -281,7 +314,9 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
 
     /** Nothing is half done: no window open, no typing, no button held. */
     private boolean idle() {
-        return popup == null && !variables.hasFocus() && !variables.isPressed() && !minecraft.mouseHandler.isLeftPressed()
+        return popup == null && resizing == null && !variables.hasFocus() && !variables.isPressed() && !nodes.hasFocus()
+                && !nodes.isPressed()
+                && !minecraft.mouseHandler.isLeftPressed()
                 && !minecraft.mouseHandler.isRightPressed() && !minecraft.mouseHandler.isMiddlePressed();
     }
 
@@ -314,16 +349,36 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
     }
 
     private int canvasRight() {
-        return width - VariablesPanel.WIDTH;
+        return width - rightWidth;
     }
 
-    private void openPalette(double mouseX, double mouseY) {
-        openPaletteFor(mouseX, mouseY, false, added -> {
-        });
+    /** Fits the panels' widths to the window, then puts the panels and the canvas between them. */
+    private void layOut() {
+        int room = Math.max(MIN_LEFT + MIN_RIGHT, width - MIN_CANVAS);
+        leftWidth = Math.clamp(leftWidth, MIN_LEFT, Math.max(MIN_LEFT, room - Math.max(MIN_RIGHT, rightWidth)));
+        rightWidth = Math.clamp(rightWidth, MIN_RIGHT, Math.max(MIN_RIGHT, room - leftWidth));
+        canvas.setBounds(leftWidth, TOOLBAR, canvasRight(), height - STATUS_BAR);
+        nodes.setBounds(font, 0, TOOLBAR, leftWidth, height - STATUS_BAR);
+        variables.setBounds(font, canvasRight(), TOOLBAR, width, height - STATUS_BAR);
+    }
+
+    /** The panel edge under the mouse, if any. */
+    @Nullable
+    private Edge edgeAt(double mouseX, double mouseY) {
+        if (mouseY < TOOLBAR || mouseY >= height - STATUS_BAR) {
+            return null;
+        }
+        if (Math.abs(mouseX - leftWidth) <= EDGE_GRAB) {
+            return Edge.LEFT;
+        }
+        if (Math.abs(mouseX - canvasRight()) <= EDGE_GRAB) {
+            return Edge.RIGHT;
+        }
+        return null;
     }
 
     /**
-     * The palette at the mouse: what's picked goes there (or above there, its bottom at the mouse), and is given to
+     * The palette at the mouse, for a wire dropped on empty canvas (nodes are otherwise added from {@link NodePanel}): what's picked goes there (or above there, its bottom at the mouse), and is given to
      * {@code added}.
      */
     private void openPaletteFor(double mouseX, double mouseY, boolean above, java.util.function.Consumer<AiNode> added) {
@@ -461,6 +516,14 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
         canvas.setMouse(popup == null ? mouseX : -1, popup == null ? mouseY : -1);
         canvas.render(graphics, font);
         variables.render(graphics, popup == null ? mouseX : -1, popup == null ? mouseY : -1, partialTick);
+        nodes.render(graphics, popup == null ? mouseX : -1, popup == null ? mouseY : -1, partialTick);
+        // The edge being dragged, or that could be: highlighted.
+        Edge edge = resizing != null ? resizing : popup == null && !nodes.isPressed() && !variables.isPressed()
+                ? edgeAt(mouseX, mouseY) : null;
+        if (edge != null) {
+            int x = edge == Edge.LEFT ? leftWidth : canvasRight();
+            graphics.fill(x - 1, TOOLBAR, x + 1, height - STATUS_BAR, EDGE_HIGHLIGHT);
+        }
         graphics.fill(0, 0, width, TOOLBAR, BAR);
         graphics.fill(0, TOOLBAR - 1, width, TOOLBAR, BORDER);
         graphics.drawString(font, title, 8, 8, TEXT, false);
@@ -485,6 +548,7 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
         boolean open = popup != null;
         super.render(graphics, open ? -1 : mouseX, open ? -1 : mouseY, partialTick);
         variables.renderDrag(graphics);
+        nodes.renderDrag(graphics);
         if (open) {
             popup.render(graphics, font, mouseX, mouseY, partialTick);
         }
@@ -514,13 +578,31 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
             setFocused(null); // or Space and Enter would press the button again
             return true;
         }
-        return variables.mouseClicked(mouseX, mouseY, button) || canvas.mouseClicked(mouseX, mouseY, button);
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && (resizing = edgeAt(mouseX, mouseY)) != null) {
+            nodes.unfocus();
+            return true;
+        }
+        return nodes.mouseClicked(mouseX, mouseY, button) || variables.mouseClicked(mouseX, mouseY, button)
+                || canvas.mouseClicked(mouseX, mouseY, button);
     }
 
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        if (resizing != null) {
+            if (resizing == Edge.LEFT) {
+                leftWidth = (int) Math.round(mouseX);
+            } else {
+                rightWidth = (int) Math.round(width - mouseX);
+            }
+            layOut();
+            return true;
+        }
         if (variables.isPressed()) {
             variables.mouseDragged(mouseX, mouseY);
+            return true;
+        }
+        if (nodes.isPressed()) {
+            nodes.mouseDragged(mouseX, mouseY);
             return true;
         }
         return canvas.mouseDragged(button, mouseX, mouseY, dragX, dragY) || super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
@@ -538,11 +620,25 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
             }
             return true;
         }
-        if (canvas.mouseReleased(button, mouseX, mouseY)) {
-            if (canvas.contains(mouseX, mouseY)) {
-                openPalette(mouseX, mouseY);
+        if (resizing != null && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            resizing = null;
+            return true;
+        }
+        if (nodes.isPressed() && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            boolean dragged = nodes.isDragging();
+            NodeTypes.NodeType type = nodes.release();
+            if (type != null && dragged && canvas.contains(mouseX, mouseY)) {
+                addNode(type, canvas.camera.toGraphX(mouseX), canvas.camera.toGraphY(mouseY));
+            } else if (type != null && !dragged) {
+                // Only clicked: in the middle of what's in view.
+                double middleX = (leftWidth + canvasRight()) * 0.5;
+                double middleY = (TOOLBAR + height - STATUS_BAR) * 0.5;
+                addNode(type, canvas.camera.toGraphX(middleX), canvas.camera.toGraphY(middleY));
             }
             return true;
+        }
+        if (canvas.mouseReleased(button, mouseX, mouseY)) {
+            return true; // a right click on the canvas: nodes come from the panel on the left now
         }
         return super.mouseReleased(mouseX, mouseY, button);
     }
@@ -553,7 +649,8 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
             popup.mouseScrolled(mouseX, mouseY, scrollY);
             return true;
         }
-        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY) || variables.mouseScrolled(mouseX, mouseY, scrollY)
+        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY) || nodes.mouseScrolled(mouseX, mouseY, scrollY)
+                || variables.mouseScrolled(mouseX, mouseY, scrollY)
                 || canvas.mouseScrolled(mouseX, mouseY, scrollY);
     }
 
@@ -567,6 +664,9 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
         }
         if (variables.hasFocus()) {
             return variables.keyPressed(key, scanCode, modifiers);
+        }
+        if (nodes.hasFocus()) {
+            return nodes.keyPressed(key, scanCode, modifiers);
         }
         if (super.keyPressed(key, scanCode, modifiers)) {
             return true;
@@ -601,6 +701,7 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
             popup.charTyped(character, modifiers);
             return true;
         }
-        return variables.charTyped(character, modifiers) || super.charTyped(character, modifiers);
+        return nodes.charTyped(character, modifiers) || variables.charTyped(character, modifiers)
+                || super.charTyped(character, modifiers);
     }
 }

@@ -36,12 +36,15 @@ import org.jetbrains.annotations.Nullable;
 public class AiControllerBlockEntity extends KineticBlockEntity implements BlockEntitySubLevelActor, MenuProvider {
     // Menu button ids (see AiControllerMenu#clickMenuButton).
     public static final int BUTTON_ON_OFF = 0;
+    public static final int BUTTON_FRONT = 1;
 
     /** However slowly its shaft turns. Any slower and it would hardly get anywhere. */
     private static final double MIN_TOP_SPEED = 0.5;
 
     /** Controllers loaded on the client, for drawing link lines. */
     public static final Set<AiControllerBlockEntity> CLIENT_CONTROLLERS = Collections.newSetFromMap(new WeakHashMap<>());
+    /** Controllers loaded on the server, for {@code /shipai}. */
+    static final Set<AiControllerBlockEntity> SERVER_CONTROLLERS = Collections.newSetFromMap(new WeakHashMap<>());
 
     private final AiVehicle vehicle = new AiVehicle(this);
     private final AiBrain brain = new AiBrain(this, vehicle);
@@ -59,7 +62,9 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
                 case 5 -> brain.isOn() && vehicle.noWay() ? 1 : 0;
                 case 6 -> isPowered() ? 1 : 0;
                 case 7 -> vehicle.canMove() ? 1 : 0;
-                case 8 -> vehicle.unknownControls();
+                case 8 -> vehicle.learning() ? vehicle.learned() : 0;
+                case 9 -> vehicle.learnTotal();
+                case 10 -> vehicle.frontFlipped() ? 1 : 0;
                 default -> 0;
             };
         }
@@ -172,6 +177,7 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
             case BUTTON_ON_OFF -> {
                 brain.setEnabled(!brain.isOn());
             }
+            case BUTTON_FRONT -> vehicle.flipFront();
             default -> {
                 return;
             }
@@ -202,6 +208,8 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
         super.initialize();
         if (level != null && level.isClientSide()) {
             CLIENT_CONTROLLERS.add(this);
+        } else if (level != null) {
+            SERVER_CONTROLLERS.add(this);
         }
     }
 
@@ -209,6 +217,15 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
     public void invalidate() {
         super.invalidate();
         CLIENT_CONTROLLERS.remove(this);
+        SERVER_CONTROLLERS.remove(this);
+    }
+
+    AiBrain brain() {
+        return brain;
+    }
+
+    AiVehicle vehicle() {
+        return vehicle;
     }
 
     @Override

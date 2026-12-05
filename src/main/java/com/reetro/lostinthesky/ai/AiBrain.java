@@ -8,7 +8,9 @@ import com.reetro.lostinthesky.ai.tree.Behavior;
 import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.sublevel.SubLevel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import org.jetbrains.annotations.Nullable;
@@ -27,6 +29,9 @@ public final class AiBrain implements AiContext {
     private final Behavior<AiBrain> root = AiBehaviors.root(AiBehaviors.runGraph());
     /** Something drove the vehicle this tick. */
     private boolean drove;
+    /** What happened on the last tick, for {@code /shipai}. */
+    private String last = "nothing yet";
+    private String lastDrive = "";
     /** Switched on with the editor's On/Off button. */
     private boolean enabled;
 
@@ -64,7 +69,32 @@ public final class AiBrain implements AiContext {
 
     /** Tells whoever is watching routes why there's none. */
     void explain(String reason, Object... values) {
+        last = reason;
         AiPathDebug.explain(level(), reason, values);
+    }
+
+    String lastReport() {
+        return last;
+    }
+
+    /** How far players see what the ship's AI is up to. */
+    private static final double TELL_DISTANCE = 32.0;
+
+    /**
+     * Shows players near the ship a message above their hotbar ({@code message.lost_in_the_sky.ai.<key>}). Repeated
+     * messages go out once a second, so call it every tick for as long as it's true; "learned" goes out at once.
+     */
+    void tellNearby(String key, Object... values) {
+        if (!key.equals("learned") && level().getGameTime() % 20 != 0) {
+            return;
+        }
+        Vector3d at = vehicle.controllerPosition();
+        Component message = Component.translatable("message.lost_in_the_sky.ai." + key, values);
+        for (ServerPlayer player : level().players()) {
+            if (!player.isSpectator() && player.distanceToSqr(at.x, at.y, at.z) <= TELL_DISTANCE * TELL_DISTANCE) {
+                player.displayClientMessage(message, true);
+            }
+        }
     }
 
     /** Something saved has changed. */
@@ -77,10 +107,12 @@ public final class AiBrain implements AiContext {
     /** A tick of the controller's graph, holding still if it didn't drive. */
     void runGraph() {
         drove = false;
-        controller.runner().tick(this);
+        lastDrive = "";
+        var status = controller.runner().tick(this);
         if (!drove) {
             vehicle.holdStill();
         }
+        last = "graph " + status + (drove ? lastDrive : ", nothing drove it: held still");
     }
 
     /** Whatever the graph was doing stops; it starts from its root next time. */
@@ -104,6 +136,10 @@ public final class AiBrain implements AiContext {
     public boolean driveTo(Vector3dc goal, double range, Vector3dc target) {
         drove = true;
         boolean there = vehicle.driveTo(level(), goal, range);
+        Vector3d from = vehicle.controllerPosition();
+        lastDrive = String.format(java.util.Locale.ROOT, ", driving to %.0f %.0f %.0f (%.0f blocks away, range %.0f)%s%s",
+                goal.x(), goal.y(), goal.z(), from.distance(goal.x(), goal.y(), goal.z()), range, there ? ", there" : "",
+                vehicle.noWay() ? ", no way found" : "");
         AiPathDebug.send(level(), pos(), vehicle.navigator(), new Vector3d(target));
         return there;
     }

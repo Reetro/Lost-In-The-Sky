@@ -130,6 +130,11 @@ public class AiSpeedControllerBlockEntity extends SplitShaftBlockEntity {
         setTarget(wanted);
     }
 
+    /** What it's really been set to, as a share of full speed (-1..1). */
+    double speedShare() {
+        return (double) target / Math.max(1, limit());
+    }
+
     void stop() {
         if (target != 0) {
             sinceSwitch = 0;

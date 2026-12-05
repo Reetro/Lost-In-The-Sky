@@ -106,6 +106,7 @@ Where this differs from the sections above:
 First, fix what would make enemies weak:
 - [ ] Better speed and turning: real test flights did about 1 block/s.
 - [x] Save links and what the controller learned in the ship file, so a spawned enemy doesn't spend 30 s learning.
+- [ ] Careful corrections in flight on top of what the test found (cargo, damage). Only nudge known values, never flip a sign.
 - [ ] Enemy controllers are locked: players can't open the GUI or link to them (until captured).
 - [ ] Share one pathfinding time limit between all AI ships (each can use about 3 ms a tick while searching).
 
@@ -221,7 +222,7 @@ Goal: right-click an AI Controller to open a node editor and program its AI as a
 8. [ ] Live highlighting (nodes and values on wires), auto-layout, Collapse to Custom Node.
 9. [ ] More nodes: patrol, targeting, combat (feeds hostile ships).
 
-Done early (2026-12-01): the order screen and coded Follow/Stay are gone; Turn On/Off and the status are on the toolbar (Learn Controls is gone: it learns while it drives). Controllers that are on hold still until graphs run. Old ones with a Follow or Stay order are just on. Keep steps 2-4 basic: the editor is the biggest part and the easiest to let grow.
+Done early (2026-12-01): the order screen and coded Follow/Stay are gone; Turn On/Off and the status are on the toolbar (no Learn Controls button: it tests unknown controls by itself). Controllers that are on hold still until graphs run. Old ones with a Follow or Stay order are just on. Keep steps 2-4 basic: the editor is the biggest part and the easiest to let grow.
 
 ## The graph language
 Two kinds of wire, never mixed:
