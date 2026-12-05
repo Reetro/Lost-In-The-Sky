@@ -9,7 +9,10 @@
     "GravityProcessorMixin",
     "JigsawPlacerMixin",
     "PlayerRespawnLogicMixin",
-    "ServerLevelMixin"
+    "ServerLevelMixin",
+    "CannonMountFireMixin",
+    "FixedCannonMountFireMixin",
+    "LevelSetBlockMixin"
   ],
   "injectors": {
     "defaultRequire": 1

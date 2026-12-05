@@ -49,6 +49,20 @@ final class AiVehicle {
     private final AiControllerBlockEntity controller;
     /** By where they are (plot coordinates, so they move with the vehicle). */
     private final Map<BlockPos, Control> controls = new LinkedHashMap<>();
+    /**
+     * Linked cannon mounts (Create Big Cannons; plot positions) and their numbers, which Fire nodes use. Not controls,
+     * so never tried out or driven, only fired.
+     */
+    private final Map<BlockPos, Integer> guns = new LinkedHashMap<>();
+    /** Cannons firing now, and how many more ticks they keep at it. */
+    private final Map<BlockPos, Integer> firing = new java.util.HashMap<>();
+    /**
+     * Cannons that just stopped, and the ticks before they may start again: a big cannon fires when its signal comes
+     * on, so it has to be seen off first. Firing asked for meanwhile waits in {@link #waiting}.
+     */
+    private final Map<BlockPos, Integer> resting = new java.util.HashMap<>();
+    private final Map<BlockPos, Integer> waiting = new java.util.HashMap<>();
+    private static final int REST_TICKS = 2;
     private final ControlLearner learner = new ControlLearner();
     private final Pilot pilot = new Pilot();
     private final PathFollower navigator = new PathFollower();
@@ -155,6 +169,8 @@ final class AiVehicle {
         lines.add(String.format(java.util.Locale.ROOT, "pilot: move %s, fly %s, turn %s, parked %s | on ground %s, speed %.1f %.1f %.1f, turning %.2f",
                 pilot.canMove(), pilot.canFly(), pilot.canTurn(), pilot.parked(), motion.onGround,
                 motion.speed[0], motion.speed[1], motion.speed[2], motion.speed[Motion.YAW]));
+        guns.forEach((pos, number) -> lines.add("cannon " + number + " at " + pos.subtract(controller.getBlockPos()).toShortString()
+                + ": " + (level() == null ? "?" : CannonFiring.describe(level(), pos))));
         controls.forEach((pos, c) -> lines.add(String.format(java.util.Locale.ROOT,
                 "%s %s: value %.2f actual %.2f | %s%s | effect (%.1f, up %.1f, %.1f, turn %.2f)%s lag %.1f",
                 c.min < 0.0 ? "shaft" : "redstone", pos.subtract(controller.getBlockPos()).toShortString(), c.value, c.actual,
@@ -180,8 +196,121 @@ final class AiVehicle {
 
     // ---------------------------------------------------------------- linking
 
+    /** Everything linked: controls and cannons. */
     List<BlockPos> links() {
-        return List.copyOf(controls.keySet());
+        List<BlockPos> all = new ArrayList<>(controls.keySet());
+        all.addAll(guns.keySet());
+        return all;
+    }
+
+    /** How many controls (not cannons) are linked. */
+    int controlCount() {
+        return controls.size();
+    }
+
+    /** Debugging: has {@link BlockLossWatch} log anything that removes the controller, its links or what touches them. */
+    void watchBlocks(Level level) {
+        java.util.List<BlockPos> positions = new java.util.ArrayList<>(controls.keySet());
+        positions.addAll(guns.keySet());
+        positions.add(controller.getBlockPos());
+        BlockLossWatch.watch(level, this, positions);
+    }
+
+    /** Lets go of every linked cannon: the controller is gone. They disassemble, as a lever going off would. */
+    void releaseCannons() {
+        Level level = level();
+        if (level == null) {
+            return;
+        }
+        for (BlockPos pos : guns.keySet()) {
+            CannonFiring.fire(level, pos, false);
+            CannonFiring.hold(level, pos, false);
+        }
+    }
+
+    /** The linked cannons' numbers, by where they are. */
+    Map<BlockPos, Integer> cannons() {
+        return java.util.Collections.unmodifiableMap(guns);
+    }
+
+    private boolean isGun(BlockPos pos) {
+        return level() != null && CannonFiring.isMount(level().getBlockState(pos));
+    }
+
+    // ---------------------------------------------------------------- firing
+
+    /**
+     * Fires linked cannon number {@code cannon} (every one if it's 0) for this many ticks: a big cannon once, an
+     * autocannon for as long. One firing already keeps going until the later of the two. False if there's no such cannon
+     * (or none are linked).
+     */
+    boolean fire(int cannon, int ticks) {
+        List<BlockPos> which = guns.entrySet().stream().filter(gun -> cannon == 0 || gun.getValue() == cannon)
+                .map(Map.Entry::getKey).toList();
+        Level level = level();
+        if (which.isEmpty() || level == null) {
+            return false;
+        }
+        for (BlockPos pos : which) {
+            if (resting.containsKey(pos)) {
+                waiting.merge(pos, Math.max(1, ticks), Math::max); // starts once it has been off long enough
+                continue;
+            }
+            boolean already = firing.containsKey(pos);
+            firing.merge(pos, Math.max(1, ticks), Math::max);
+            if (!already && level.isLoaded(pos)) {
+                CannonFiring.fire(level, pos, true);
+            }
+        }
+        return true;
+    }
+
+    /** Stops cannon number {@code cannon} firing (all of them if it's 0). */
+    void ceaseFire(int cannon) {
+        Level level = level();
+        for (var gun : List.copyOf(guns.entrySet())) {
+            if (cannon != 0 && gun.getValue() != cannon) {
+                continue;
+            }
+            waiting.remove(gun.getKey());
+            if (firing.remove(gun.getKey()) != null) {
+                resting.put(gun.getKey(), REST_TICKS);
+                if (level != null && level.isLoaded(gun.getKey())) {
+                    CannonFiring.fire(level, gun.getKey(), false);
+                }
+            }
+        }
+    }
+
+    /** Counts down the cannons firing, stopping each when its time is up. Every tick. */
+    private void tickFiring(ServerLevel level) {
+        for (var it = resting.entrySet().iterator(); it.hasNext(); ) {
+            var entry = it.next();
+            if (entry.getValue() <= 1) {
+                it.remove();
+                Integer wanted = waiting.remove(entry.getKey());
+                if (wanted != null) {
+                    firing.put(entry.getKey(), wanted);
+                    if (level.isLoaded(entry.getKey())) {
+                        CannonFiring.fire(level, entry.getKey(), true);
+                    }
+                }
+            } else {
+                entry.setValue(entry.getValue() - 1);
+            }
+        }
+        for (var it = firing.entrySet().iterator(); it.hasNext(); ) {
+            var entry = it.next();
+            if (entry.getValue() <= 1) {
+                it.remove();
+                resting.put(entry.getKey(), REST_TICKS);
+                if (level.isLoaded(entry.getKey())) {
+                    CannonFiring.fire(level, entry.getKey(), false);
+                }
+            } else {
+                entry.setValue(entry.getValue() - 1);
+            }
+        }
     }
 
     /**
@@ -193,7 +322,8 @@ final class AiVehicle {
             return false;
         }
         var block = level().getBlockState(pos).getBlock();
-        return block instanceof AiRedstoneEmitterBlock || block instanceof AiSpeedControllerBlock;
+        return block instanceof AiRedstoneEmitterBlock || block instanceof AiSpeedControllerBlock
+                || CannonFiring.isMount(level().getBlockState(pos));
     }
 
     /** Blocks on this vehicle that can be linked. */
@@ -208,7 +338,7 @@ final class AiVehicle {
             for (int index = 0; index < chunk.getSectionsCount(); index++) {
                 LevelChunkSection section = chunk.getSection(index);
                 if (section.hasOnlyAir() || !section.maybeHas(state -> state.getBlock() instanceof AiRedstoneEmitterBlock
-                        || state.getBlock() instanceof AiSpeedControllerBlock)) {
+                        || state.getBlock() instanceof AiSpeedControllerBlock || CannonFiring.isMount(state))) {
                     continue;
                 }
                 int bottom = chunk.getSectionYFromSectionIndex(index) << 4;
@@ -230,6 +360,33 @@ final class AiVehicle {
 
     /** Links or unlinks a control. Returns true if it's linked now; false if unlinked or there are too many. */
     boolean toggleLink(BlockPos pos) {
+        if (isGun(pos)) {
+            // A cannon: kept apart from the controls, so linking one doesn't make it test its controls again.
+            Integer number = guns.remove(pos);
+            if (number != null) {
+                waiting.remove(pos);
+                resting.remove(pos);
+                if (firing.remove(pos) != null && level() != null) {
+                    CannonFiring.fire(level(), pos, false);
+                }
+                if (level() != null) {
+                    CannonFiring.hold(level(), pos, false); // let go: it disassembles, as a lever going off would
+                }
+                controller.sendData();
+                controller.setChanged();
+                return false;
+            }
+            if (guns.size() >= MAX_LINKS) {
+                return false;
+            }
+            guns.put(pos.immutable(), freeCannonNumber());
+            if (level() != null) {
+                CannonFiring.hold(level(), pos, true); // assembled, and kept so
+            }
+            controller.sendData();
+            controller.setChanged();
+            return true;
+        }
         boolean linked = false;
         if (controls.containsKey(pos)) {
             output(pos, 0.0);
@@ -245,6 +402,15 @@ final class AiVehicle {
         return linked;
     }
 
+    /** The lowest number no linked cannon has, from 1. */
+    private int freeCannonNumber() {
+        int number = 1;
+        while (guns.containsValue(number)) {
+            number++;
+        }
+        return number;
+    }
+
     private void linksChanged() {
         learner.cancel();
         controller.sendData();
@@ -256,8 +422,25 @@ final class AiVehicle {
     /** Call first every tick. */
     void update(ServerLevel level) {
         // Off a ship it may still be being built, controller first.
-        if (isOnShip() && level.getGameTime() % 20 == 0 && controls.keySet().removeIf(pos -> level.isLoaded(pos) && !isControl(pos))) {
+        if (isOnShip() && level.getGameTime() % 20 == 0 && controls.keySet().removeIf(pos -> level.isLoaded(pos)
+                && (!isControl(pos) || isGun(pos)))) {
             linksChanged();
+        }
+        if (isOnShip() && level.getGameTime() % 20 == 0 && guns.keySet().removeIf(pos -> level.isLoaded(pos) && !isGun(pos))) {
+            controller.sendData();
+            controller.setChanged();
+        }
+        tickFiring(level);
+        if (level.getGameTime() % 20 == 0) {
+            watchBlocks(level);
+        }
+        // Linked mounts keep their cannons assembled (after loading too). Cheap once they're held.
+        if (level.getGameTime() % 20 == 0) {
+            for (BlockPos pos : guns.keySet()) {
+                if (level.isLoaded(pos)) {
+                    CannonFiring.hold(level, pos, true);
+                }
+            }
         }
         subLevel = subLevel();
         locked = subLevel != null && PhysicsLock.isLocked(level, subLevel);
@@ -366,6 +549,7 @@ final class AiVehicle {
 
     /** Everything off. */
     void shutDown() {
+        ceaseFire(0);
         learner.cancel();
         pilot.reset();
         forgetRoute();
@@ -537,6 +721,14 @@ final class AiVehicle {
             list.add(entry);
         });
         tag.put("controls", list);
+        ListTag gunList = new ListTag();
+        guns.forEach((pos, number) -> {
+            CompoundTag entry = new CompoundTag();
+            entry.putLong("offset", pos.subtract(origin).asLong());
+            entry.putInt("number", number);
+            gunList.add(entry);
+        });
+        tag.put("cannons", gunList);
     }
 
     void read(CompoundTag tag, boolean clientPacket) {
@@ -575,6 +767,13 @@ final class AiVehicle {
             BlockPos pos = entry.contains("offset")
                     ? origin.offset(BlockPos.of(entry.getLong("offset")).rotate(rotation)) : BlockPos.of(entry.getLong("pos"));
             controls.put(pos, control);
+        }
+        guns.clear();
+        ListTag gunList = tag.getList("cannons", Tag.TAG_COMPOUND);
+        for (int i = 0; i < Math.min(gunList.size(), MAX_LINKS); i++) {
+            CompoundTag entry = gunList.getCompound(i);
+            int number = entry.getInt("number");
+            guns.put(origin.offset(BlockPos.of(entry.getLong("offset")).rotate(rotation)), number > 0 ? number : freeCannonNumber());
         }
         outputsOn = true; // whatever they were left at, shutDown() has to be able to clear it
     }

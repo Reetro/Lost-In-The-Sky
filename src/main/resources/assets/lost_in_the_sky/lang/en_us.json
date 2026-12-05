@@ -72,7 +72,7 @@
   "message.lost_in_the_sky.ai_controller.not_on_ship": "The AI Controller must be on a physics object (assemble it first)",
   "message.lost_in_the_sky.ai_controller.in_use": "%s is using this AI Controller",
   "message.lost_in_the_sky.ai_controller.link_start": "Linking: crouch + right-click highlighted blocks (%s found). Right-click the controller to finish.",
-  "message.lost_in_the_sky.ai_controller.link_none": "No AI Redstone Emitters or AI Speed Rotation Controllers here (%s found)",
+  "message.lost_in_the_sky.ai_controller.link_none": "No AI Redstone Emitters, AI Speed Rotation Controllers or cannon mounts here (%s found)",
   "message.lost_in_the_sky.ai_controller.link_stop": "Stopped linking",
   "message.lost_in_the_sky.ai_controller.linked": "Linked (%s total)",
   "message.lost_in_the_sky.ai_controller.unlinked": "Unlinked (%s left)",
@@ -189,5 +189,18 @@
   "gui.lost_in_the_sky.graph.wire_in": "(wire in)",
   "gui.lost_in_the_sky.graph.event_name.taken": "Another event has that name",
   "gui.lost_in_the_sky.graph.event_name.task": "A task has that name",
-  "gui.lost_in_the_sky.graph.event_name.empty": "It needs a name"
+  "gui.lost_in_the_sky.graph.event_name.empty": "It needs a name",
+  "node.lost_in_the_sky.fire": "Fire",
+  "node.lost_in_the_sky.fire.text": "Fires linked cannons",
+  "node.lost_in_the_sky.fire.port.cannon": "Cannon (0 = all)",
+  "node.lost_in_the_sky.fire.port.seconds": "Seconds (0 = one shot)",
+  "message.lost_in_the_sky.ai_controller.linked_cannon": "Linked cannon %s",
+  "message.lost_in_the_sky.ai_controller.unlinked_cannon": "Unlinked cannon %s",
+  "node.lost_in_the_sky.ai_controller.destination": "Destination",
+  "node.lost_in_the_sky.ai_controller.goto": "Go To",
+  "node.lost_in_the_sky.ai_controller.goto.text": "Goes to the given location",
+  "node.lost_in_the_sky.go_to": "Go To",
+  "node.lost_in_the_sky.go_to.text": "Goes to Destination",
+  "node.lost_in_the_sky.go_to.port.destination": "Destination",
+  "message.lost_in_the_sky.ai_controller.linked_cannon_empty": "Linked cannon %s, but no cannon is assembled on this mount"
 }

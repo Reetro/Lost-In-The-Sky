@@ -61,7 +61,7 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
             return switch (index) {
                 case 0 -> brain.isOn() ? 1 : 0;
                 case 1 -> isOnShip() ? 1 : 0;
-                case 2 -> vehicle.links().size();
+                case 2 -> vehicle.controlCount();
                 case 3 -> vehicle.locked() ? 1 : 0;
                 case 4 -> vehicle.canTurn() ? 1 : 0;
                 case 5 -> brain.isOn() && vehicle.noWay() ? 1 : 0;
@@ -127,6 +127,11 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
     }
 
     /** Links or unlinks a control. Returns true if it's linked now; false if unlinked or the controller is full. */
+    /** The linked cannons' numbers, by where they are. */
+    public java.util.Map<BlockPos, Integer> cannons() {
+        return vehicle.cannons();
+    }
+
     public boolean toggleLink(BlockPos pos) {
         return vehicle.toggleLink(pos);
     }
@@ -284,10 +289,20 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
     }
 
     @Override
+    public void onLoad() {
+        super.onLoad();
+        if (level != null && !level.isClientSide()) {
+            vehicle.watchBlocks(level); // from the first tick, for losses on loading
+        }
+    }
+
+    @Override
     public void destroy() {
         super.destroy();
         if (level != null && !level.isClientSide()) {
+            BlockLossWatch.forget(level, vehicle);
             vehicle.allOff();
+            vehicle.releaseCannons(); // broken: its cannons are let go
         }
     }
 

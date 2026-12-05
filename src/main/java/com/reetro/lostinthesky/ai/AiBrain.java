@@ -202,6 +202,16 @@ public final class AiBrain implements AiContext {
         return found;
     }
 
+    @Override
+    public boolean fire(int cannon, int ticks) {
+        return vehicle.fire(cannon, ticks);
+    }
+
+    @Override
+    public void ceaseFire(int cannon) {
+        vehicle.ceaseFire(cannon);
+    }
+
     /** How far away players see what a Print node says. */
     private static final double PRINT_DISTANCE = 64.0;
 

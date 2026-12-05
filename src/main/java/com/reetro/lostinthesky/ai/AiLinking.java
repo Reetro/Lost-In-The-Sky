@@ -90,9 +90,19 @@ public final class AiLinking {
         }
         // From here the click is ours, even if refused: it must not fall through to dismantling the block.
         if (Sable.HELPER.distanceSquaredWithSubLevels(player.level(), player.getEyePosition(), Vec3.atCenterOf(target)) <= LINK_REACH_SQR) {
+            Integer cannonBefore = controller.cannons().get(target);
             boolean linked = controller.toggleLink(target);
-            player.displayClientMessage(Component.translatable("message.lost_in_the_sky.ai_controller."
-                    + (linked ? "linked" : wasLinked ? "unlinked" : "full"), controller.links().size()), true);
+            Integer cannon = linked ? controller.cannons().get(target) : cannonBefore;
+            if (cannon != null && (linked || wasLinked)) {
+                // A cannon: its number is what Fire nodes use.
+                // Linked to a mount with nothing on it, firing does nothing: say so straight away.
+                boolean empty = linked && !CannonFiring.hasCannon(player.level(), target);
+                player.displayClientMessage(Component.translatable("message.lost_in_the_sky.ai_controller."
+                        + (empty ? "linked_cannon_empty" : linked ? "linked_cannon" : "unlinked_cannon"), cannon), true);
+            } else {
+                player.displayClientMessage(Component.translatable("message.lost_in_the_sky.ai_controller."
+                        + (linked ? "linked" : wasLinked ? "unlinked" : "full"), controller.links().size()), true);
+            }
         }
         return true;
     }

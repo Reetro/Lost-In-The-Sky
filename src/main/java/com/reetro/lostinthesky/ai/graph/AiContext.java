@@ -23,6 +23,18 @@ public interface AiContext {
      */
     boolean driveTo(Vector3dc goal, double range, Vector3dc target);
 
+    /** How close counts as there for {@link #driveTo(Vector3dc)}, in blocks, horizontally. */
+    double ARRIVED = 2.0;
+
+    /**
+     * Goes to {@code goal}, round obstacles, a step a tick: the same as the full {@code driveTo}, with {@link #ARRIVED} as
+     * the range and the goal itself as the target ({@code /shippath} ends there). Call it every tick until it answers
+     * true: it's there and stopped.
+     */
+    default boolean driveTo(Vector3dc goal) {
+        return driveTo(goal, ARRIVED, goal);
+    }
+
     /** Where it is now, or null if it isn't set, isn't loaded, is dead, or is a spectator. */
     @Nullable
     Vector3dc locate(WorldRef ref);
@@ -41,4 +53,13 @@ public interface AiContext {
 
     /** Puts a line in the chat of players near the vehicle (and the server log). */
     void print(String message);
+
+    /**
+     * Fires the cannon linked to the controller with this number (every linked cannon if it's 0) for this many game
+     * ticks: a big cannon once, an autocannon for as long. False if there's no such cannon, or none are linked.
+     */
+    boolean fire(int cannon, int ticks);
+
+    /** Stops cannon number {@code cannon} firing (all of them if it's 0). */
+    void ceaseFire(int cannon);
 }

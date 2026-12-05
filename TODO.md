@@ -85,6 +85,7 @@ Brain loop per linked cannon:
   - Big cannon, sliding breech: needs a cannon loader on the ship (hard, fragile).
   - Load exactly `big_cannon_charges`, so the barrel doesn't burst (CBC `fail(...)`).
 - [ ] Ammo mode per ship: `infinite` (cheat) or `crate` (players can loot or blow up the crate to disarm the ship).
+- [ ] Spawned enemy ships shouldn't drop spent cartridges (empty casings) on the ground when their cannons fire (Justin, 2026-12-05): they pile up below every fight. Only for spawned enemy ships; players' own ships keep CBC's normal behaviour. Find where CBC ejects the casing (breech / mounted contraption firing) and skip or delete the drop for cannons linked to an enemy ship's controller.
 
 ### 7. Attack spawner
 - [ ] Server tick every N seconds: for each player in the sky (above the lower layer, or riding a ship), get the region's faction and the player's reputation.
@@ -119,7 +120,7 @@ Keeping its distance:
 - [ ] Let the guns decide: side guns circle with that side facing the target, nose guns make attack runs.
 
 Firing:
-- [ ] Fixed guns first: turn the whole ship, fire through an AI Redstone Emitter when lined up. Keep fire controls out of control learning.
+- [ ] Fixed guns first: turn the whole ship, fire when lined up. (Done 2026-12-05: cannon mounts linked straight to the controller, numbered, Fire node; kept out of control learning. Still to do: aiming, "lined up" checks.)
 - [ ] New **AI Gunner** block on or beside a cannon mount: sets yaw and pitch and fires. Linked with the wrench like the other controls.
 - [ ] Lead from both ships' velocities; shell drop and drag (calculated, or learned by watching where shots land).
 - [ ] Don't fire if its own hull, an ally or terrain is in the way.

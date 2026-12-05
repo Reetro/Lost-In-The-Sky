@@ -101,6 +101,7 @@ world.
 | `ai.locate(ref)` | Where a World Ref is now, or `null` if it's unset, unloaded, dead or a spectator |
 | `ai.isAboard(ref)` | It's on this vehicle |
 | `ai.variable(index)` | The graph's variable at that index, or `null`. Use `port.get(ai)` instead for ports: see "Variable ports" |
+| `ai.fire(cannon, ticks)` / `ai.ceaseFire(cannon)` | Fires the linked cannon with that number (0 = all) for `ticks` / stops it now |
 | `ai.print(message)` | Puts `[Ship AI] message` in the chat of players within 64 blocks, and the server log |
 | `ai.entitiesInside(sphere, size, filter)` | Entity refs of what's in a box or (squashed) sphere `size` across round the vehicle's middle; `filter` is an `EntityFilter`. Shown by `/shipcollision` |
 

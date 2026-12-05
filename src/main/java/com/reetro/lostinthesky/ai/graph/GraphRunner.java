@@ -219,5 +219,15 @@ public final class GraphRunner {
         public void print(String message) {
             ai.print(message);
         }
+
+        @Override
+        public boolean fire(int cannon, int ticks) {
+            return ai.fire(cannon, ticks);
+        }
+
+        @Override
+        public void ceaseFire(int cannon) {
+            ai.ceaseFire(cannon);
+        }
     }
 }

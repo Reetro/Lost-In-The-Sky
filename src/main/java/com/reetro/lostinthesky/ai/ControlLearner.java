@@ -22,6 +22,8 @@ final class ControlLearner {
     private static final double SHOWN = 1.6;
     /** Filling a balloon takes a while. */
     private static final double LONG_TRY = 20.0;
+    /** Blocks risen while redstone is on that count as lift, however slowly (a balloon that only just lifts the vehicle). */
+    private static final double ROSE = 0.5;
     private static final double RUN_UP = 4.0;
     private static final double SHAFT_TEST = 0.25;
     private static final double RUN_TEST = 0.4;
@@ -174,6 +176,7 @@ final class ControlLearner {
     }
 
     private void next(Step to, Motion motion) {
+        rose = 0.0;
         step = to;
         time = 0.0;
         before = motion;
@@ -191,11 +194,17 @@ final class ControlLearner {
         return now;
     }
 
+    /** Height gained since this test began, in blocks. */
+    private double rose;
+
     /** Redstone may work something slow: give it time to show, whatever else the vehicle is doing meanwhile. */
     private void tryLong(Motion motion, Control control, List<Control> controls, Pilot pilot) {
         boolean falling = drift[Motion.UP] < -0.5;
         double climb = change(motion)[Motion.UP];
-        if (!pilot.canFly() && reading != null && time >= SHOWN && climb > (falling ? 1.5 : 0.6)) {
+        rose += motion.speed[Motion.UP] * 0.05;
+        // Climbing fast enough to see, or risen far enough at all: a balloon that only just lifts it rises slowly.
+        boolean lifted = climb > (falling ? 1.5 : 0.6) || !falling && rose > ROSE;
+        if (!pilot.canFly() && reading != null && time >= SHOWN && lifted) {
             double now = Math.max(0.2, pilot.acceleration(Motion.UP) - drift[Motion.UP]);
             double soon = reading[Motion.UP] / READ;
             // Something quick pushes as hard straight away as it does later; a balloon fills.
