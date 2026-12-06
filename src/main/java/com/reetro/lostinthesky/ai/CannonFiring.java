@@ -26,6 +26,8 @@ public final class CannonFiring {
      * (a mount only keeps its cannon assembled while that face is powered).
      */
     private static final Map<Level, Set<BlockPos>> HELD = Collections.synchronizedMap(new WeakHashMap<>());
+    /** Mounts on ships spawned by {@code /spawnship}, per level: their autocannons drop no spent casings. */
+    private static final Map<Level, Set<BlockPos>> NO_CASINGS = Collections.synchronizedMap(new WeakHashMap<>());
 
     private CannonFiring() {
     }
@@ -51,9 +53,54 @@ public final class CannonFiring {
         Set<BlockPos> set = HELD.computeIfAbsent(level, l -> new java.util.HashSet<>());
         boolean changed = held ? set.add(pos.immutable()) : set.remove(pos);
         BlockState state = level.getBlockState(pos);
-        if (changed && isMount(state)) {
+        // A mount only notices when its block ticks, so it's asked to look again (once a second, from the controller) for
+        // as long as what its blockstate remembers isn't what we want: a tick asked for once can be lost (a spawned
+        // ship's chunks may not tick yet), and a mount assembled before a restart with the controller off was never held.
+        if (isMount(state) && (changed || assemblyPowered(state) != held)) {
             level.scheduleTick(pos, state.getBlock(), 1);
         }
+    }
+
+    /** The mount's blockstate says its assembly face is powered. */
+    private static boolean assemblyPowered(BlockState state) {
+        for (var property : state.getProperties()) {
+            if (property.getName().equals("assembly_powered") && property.getValueClass() == Boolean.class) {
+                return (Boolean) state.getValue(property);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * {@link #hold} without touching the block: for while chunks are loading, where looking at a block in another chunk
+     * could load it there and then. The mount sees its assembly face powered whenever it next looks.
+     */
+    static void holdQuietly(Level level, BlockPos pos) {
+        if (!level.isClientSide()) {
+            HELD.computeIfAbsent(level, l -> new java.util.HashSet<>()).add(pos.immutable());
+        }
+    }
+
+    /**
+     * Whether the autocannon on this mount drops spent casings: not on ships spawned by {@code /spawnship} (enemy
+     * ships would litter the ground), as on players' own ships. Kept by the controller once a second and after loading.
+     */
+    static void dropCasings(Level level, BlockPos pos, boolean drop) {
+        if (level.isClientSide()) {
+            return;
+        }
+        Set<BlockPos> set = NO_CASINGS.computeIfAbsent(level, l -> new java.util.HashSet<>());
+        if (drop) {
+            set.remove(pos);
+        } else {
+            set.add(pos.immutable());
+        }
+    }
+
+    /** For the mixin: the cannon on this mount drops no spent casings. */
+    public static boolean noCasings(Level level, BlockPos pos) {
+        Set<BlockPos> set = NO_CASINGS.get(level);
+        return set != null && set.contains(pos);
     }
 
     /** For the mixins: the AI is firing the mount there. */
@@ -86,7 +133,7 @@ public final class CannonFiring {
             text.append(", fire face ").append(state.getValue(FixedCannonMountBlock.FIRE_POWERED) ? "on" : "off")
                     .append(", assembly face ").append(state.getValue(FixedCannonMountBlock.ASSEMBLY_POWERED) ? "on" : "off");
         }
-        text.append(", AI firing ").append(isFiring(level, pos));
+        text.append(", AI holding ").append(isHeld(level, pos)).append(", AI firing ").append(isFiring(level, pos));
         return text.toString();
     }
 

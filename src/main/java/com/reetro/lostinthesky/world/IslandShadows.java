@@ -5,6 +5,7 @@ import com.reetro.lostinthesky.network.IslandShadowPayload;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -48,8 +49,16 @@ public final class IslandShadows {
         if (chunk.getHeight() < SkyWorld.MIN_SKY_WORLD_HEIGHT) {
             return null;
         }
-        if (chunk instanceof LevelChunk levelChunk && levelChunk.getLevel().isClientSide()) {
-            return CLIENT_BOTTOMS.get(chunk.getPos().toLong());
+        if (chunk instanceof LevelChunk levelChunk) {
+            // A Sable ship's blocks live in plot chunks far out (around y 970, inside the island layers): islands the
+            // grid puts over a plot would make the ship's own blocks stop casting shadows.
+            SubLevelContainer ships = SubLevelContainer.getContainer(levelChunk.getLevel());
+            if (ships != null && ships.inBounds(chunk.getPos())) {
+                return null;
+            }
+            if (levelChunk.getLevel().isClientSide()) {
+                return CLIENT_BOTTOMS.get(chunk.getPos().toLong());
+            }
         }
         SkyWorld sky = SkyWorld.get();
         return sky == null ? null : computeBottoms(sky, chunk.getPos());

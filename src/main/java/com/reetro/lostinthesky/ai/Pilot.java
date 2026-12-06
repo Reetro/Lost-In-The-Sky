@@ -51,6 +51,8 @@ final class Pilot {
     private boolean turning;
     private double gentle = 1.0;
     private double runway;
+    /** Some control turns it while standing still. */
+    private boolean turnsStill;
     private double topSpeed = MAX_SPEED;
     private double hintX = 1.0;
     private double hintZ;
@@ -113,6 +115,10 @@ final class Pilot {
     void survey(List<Control> controls) {
         // The line the controls push along hardest, whichever way round each one is.
         steersByBrakes = !turns(controls, false) && turns(controls, true);
+        turnsStill = false;
+        for (Control c : controls) {
+            turnsStill |= use(c) && Math.abs(c.effect[Motion.YAW]) > 0.005 && c.learnedSpeed == 0.0;
+        }
         double xx = 0.0, xz = 0.0, zz = 0.0, up = 0.0;
         for (Control c : controls) {
             if (c.learnedSpeed == 0.0) {
@@ -284,6 +290,38 @@ final class Pilot {
             weight[Motion.YAW] *= STEADY;
         }
         apply(motion, controls, want, weight, null);
+    }
+
+    /** Some control turns it while it's standing still (cars only turn while rolling). */
+    boolean canTurnOnTheSpot() {
+        return turnsStill;
+    }
+
+    /**
+     * Turns on the spot until {@code (gunX, gunZ)} points along {@code (toX, toZ)} (both in the vehicle's level frame),
+     * holding its place and height meanwhile. True once it's within {@code tolerance} radians and has stopped turning;
+     * inside the tolerance it only stops the turn, so it settles instead of hunting back and forth.
+     */
+    boolean face(Motion motion, List<Control> controls, double gunX, double gunZ, double toX, double toZ,
+                 double tolerance) {
+        parked = false;
+        double gun = Math.hypot(gunX, gunZ);
+        double to = Math.hypot(toX, toZ);
+        if (gun < 1.0E-6 || to < 1.0E-6) {
+            hold(motion, controls, null, 0.0);
+            return true;
+        }
+        double fx = gunX / gun;
+        double fz = gunZ / gun;
+        // The same turn sign as drive(): heading is how far round toward the target it has to go.
+        double ahead = toX * fx + toZ * fz;
+        double across = -toX * fz + toZ * fx;
+        double heading = Math.atan2(-across, ahead);
+        boolean within = Math.abs(heading) < tolerance;
+        double[] want = new double[Motion.AXES];
+        want[Motion.YAW] = within ? 0.0 : Math.clamp(heading * 0.7, -MAX_TURN, MAX_TURN);
+        apply(motion, controls, want, weights(), null);
+        return within && Math.abs(motion.speed[Motion.YAW]) < PARK_TURN;
     }
 
     private double[] weights() {

@@ -12,7 +12,10 @@
     "ServerLevelMixin",
     "CannonMountFireMixin",
     "FixedCannonMountFireMixin",
-    "LevelSetBlockMixin"
+    "LevelSetBlockMixin",
+    "ControlledContraptionGraceMixin",
+    "MountedCannonGraceMixin",
+    "AutocannonCasingMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -62,4 +62,36 @@ public interface AiContext {
 
     /** Stops cannon number {@code cannon} firing (all of them if it's 0). */
     void ceaseFire(int cannon);
+
+    /** How aiming went this tick. */
+    enum Aim {
+        /** It can't: no such cannon, no cannon assembled on it, or it can't turn. */
+        FAILED,
+        /** Getting there. */
+        TURNING,
+        /** Pointing at it. */
+        AIMED,
+        /** A shot at it from there would hit the vehicle itself: it has to move or turn first. */
+        BLOCKED
+    }
+
+    /**
+     * Turns the mount of cannon number {@code cannon} (every linked one if 0) a step toward pointing its barrel straight
+     * at {@code target}, a world position: the gun turns, not the vehicle. Call it every tick until it answers AIMED
+     * (all of them, for 0), within {@code tolerance} degrees. FAILED if there's no such cannon or no assembled cannon on a turning mount; BLOCKED if a shot
+     * at the target would hit the vehicle itself (it doesn't turn toward it then).
+     */
+    Aim aimGun(int cannon, Vector3dc target, double tolerance);
+
+    /** How close counts as aimed, in degrees, when a node doesn't say: Align Gun's and Align's defaults. */
+    double GUN_TOLERANCE = 2.0;
+    double ALIGN_TOLERANCE = 10.0;
+
+    /**
+     * Turns the vehicle on the spot, a step a tick, until the barrel of cannon number {@code cannon} (0: its lowest-numbered cannon, or its front if it has none)
+     * points at {@code target}, seen from above; it stays where it is meanwhile. Call it every tick until it answers
+     * AIMED, within {@code tolerance} degrees seen from above. A cannon's side is the way it was built to point (the side of the vehicle it fires from), whatever way its
+     * mount is turned now. FAILED if there's no such cannon or it can't turn on the spot. Moves the vehicle, like {@link #driveTo}.
+     */
+    Aim align(int cannon, Vector3dc target, double tolerance);
 }

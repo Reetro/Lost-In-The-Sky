@@ -41,6 +41,12 @@ final class ControlLearner {
 
     private final List<Control> queue = new ArrayList<>();
     private int index;
+    /**
+     * Times the current redstone test was started again because the vehicle was jolted (landing, a bump): a jolt isn't
+     * what the control does. Only so many, since something that really shoves it hard shoves it every time.
+     */
+    private int jolts;
+    private static final int MAX_JOLTS = 2;
     private Pass pass = Pass.GENTLE;
     private Step step = Step.SETTLE;
     private double time;
@@ -84,6 +90,7 @@ final class ControlLearner {
         pass = Pass.GENTLE;
         climbed = 0.0;
         index = 0;
+        jolts = 0;
         running = !queue.isEmpty();
         begin();
     }
@@ -132,7 +139,9 @@ final class ControlLearner {
             case SETTLE -> {
                 control.value = 0.0;
                 boolean clear = !pilot.canFly() || climbed >= CLEARANCE - 1.0 && Math.abs(motion.speed[Motion.UP]) < 0.6;
-                boolean still = clear && Math.hypot(motion.speed[0], motion.speed[2]) < 0.15 && Math.abs(motion.speed[Motion.YAW]) < 0.03;
+                // Not falling or bouncing either: a ship still landing (just spawned, say) would land mid-test.
+                boolean still = clear && Math.hypot(motion.speed[0], motion.speed[2]) < 0.15 && Math.abs(motion.speed[Motion.YAW]) < 0.03
+                        && Math.abs(motion.speed[Motion.UP]) < 0.3;
                 if (time >= SETTLE && still && time - markTime >= 0.5 || time >= MAX_SETTLE) {
                     double passed = Math.max(dt, time - markTime);
                     for (int a = 0; a < Motion.AXES; a++) {
@@ -216,6 +225,11 @@ final class ControlLearner {
             control.learned = true;
             control.actual = reached;
             advance(controls, pilot);
+        } else if (time < TRY && shoved(change(motion), 3.0) && jolts < MAX_JOLTS) {
+            // A sudden hard shove before anything slow could show: a jolt, most likely. Settle and try it again.
+            jolts++;
+            control.value = 0.0;
+            begin();
         } else if (time >= LONG_TRY || time >= TRY && shoved(change(motion), 3.0) || pilot.canFly() && time >= TRY * 2.0) {
             // Rocking or drifting dies down; something this works doesn't.
             if (shoved(change(motion), 0.4)) {
@@ -268,6 +282,7 @@ final class ControlLearner {
             control.value = 0.0;
         }
         index++;
+        jolts = 0;
         while (running && index >= queue.size()) {
             nextPass(controls, pilot);
         }
@@ -278,6 +293,7 @@ final class ControlLearner {
         pilot.survey(controls);
         queue.clear();
         index = 0;
+        jolts = 0;
         if (pass == Pass.MOVING) {
             running = false;
             return;

@@ -102,8 +102,10 @@ world.
 | `ai.isAboard(ref)` | It's on this vehicle |
 | `ai.variable(index)` | The graph's variable at that index, or `null`. Use `port.get(ai)` instead for ports: see "Variable ports" |
 | `ai.fire(cannon, ticks)` / `ai.ceaseFire(cannon)` | Fires the linked cannon with that number (0 = all) for `ticks` / stops it now |
+| `ai.aimGun(cannon, target, tolerance)` | Turns that cannon's mount (0 = all) a step toward pointing straight at a world position, until within `tolerance` degrees; `Aim.FAILED` / `TURNING` / `AIMED` / `BLOCKED` (a shot at the target would hit its own vehicle; it doesn't turn). Call every tick until `AIMED`. The vehicle doesn't move |
+| `ai.align(cannon, target, tolerance)` | Turns the vehicle on the spot a step until that cannon's barrel (0 = its lowest-numbered cannon, or its front if none) points at a world position, seen from above, within `tolerance` degrees; `Aim` as above. Drives the vehicle, like `driveTo` |
 | `ai.print(message)` | Puts `[Ship AI] message` in the chat of players within 64 blocks, and the server log |
-| `ai.entitiesInside(sphere, size, filter)` | Entity refs of what's in a box or (squashed) sphere `size` across round the vehicle's middle; `filter` is an `EntityFilter`. Shown by `/shipcollision` |
+| `ai.entitiesInside(sphere, size, filter)` | Entity refs of what's in a box or (squashed) sphere `size` across round the vehicle's middle; `filter` is an `EntityFilter` (`VEHICLE` gives other vehicles instead, as block refs in their middle that follow them). Shown by `/shipcollision` |
 
 A new `AiContext` method also has to be passed on in `GraphRunner.Lane` (the compiler says so): nodes are given that,
 not the context itself, so only one thing moves the vehicle each tick.

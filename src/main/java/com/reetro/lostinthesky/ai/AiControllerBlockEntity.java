@@ -293,6 +293,7 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
         super.onLoad();
         if (level != null && !level.isClientSide()) {
             vehicle.watchBlocks(level); // from the first tick, for losses on loading
+            vehicle.holdCannons(level); // before the mounts first look at their redstone, so they don't let go of their cannons
         }
     }
 
@@ -369,7 +370,22 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
         vehicle.write(tag, clientPacket);
         if (!clientPacket) {
             writeBrain(tag);
+            if (spawned) {
+                tag.putBoolean("spawned", true); // not in schematics (writeSafe): ships copied from it are players'
+            }
         }
+    }
+
+    /** Spawned by {@code /spawnship}: an enemy ship, whose autocannons drop no spent casings. */
+    private boolean spawned;
+
+    boolean spawned() {
+        return spawned;
+    }
+
+    void setSpawned(boolean spawned) {
+        this.spawned = spawned;
+        setChanged();
     }
 
     /** What Create's schematics keep when they print it. */
@@ -395,6 +411,7 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
             byte[] saved = tag.getByteArray("graph");
             graph = saved.length <= GraphFormat.MAX_BYTES ? saved : new byte[0];
             graphChanged = true;
+            spawned = tag.getBoolean("spawned");
             // Before graphs it had orders, and was on unless it was told Off.
             brain.setEnabled(tag.contains("enabled") ? tag.getBoolean("enabled")
                     : tag.contains("mode") && !tag.getString("mode").equals("OFF"));

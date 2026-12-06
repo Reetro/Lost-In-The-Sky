@@ -7,6 +7,10 @@ import com.reetro.lostinthesky.ai.graph.GraphVariable;
 import com.reetro.lostinthesky.ai.graph.WorldRef;
 import com.reetro.lostinthesky.ai.tree.Behavior;
 import dev.ryanhcode.sable.Sable;
+import dev.ryanhcode.sable.api.SubLevelHelper;
+import dev.ryanhcode.sable.companion.math.BoundingBox3d;
+import dev.ryanhcode.sable.companion.math.BoundingBox3dc;
+import dev.ryanhcode.sable.companion.math.BoundingBox3ic;
 import dev.ryanhcode.sable.sublevel.SubLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -39,6 +43,8 @@ public final class AiBrain implements AiContext {
     /** What happened on the last tick, for {@code /shipai}. */
     private String last = "nothing yet";
     private String lastDrive = "";
+    /** What Align Gun did this tick, for {@code /shipai}. */
+    private String lastAim = "";
     /** Switched on with the editor's On/Off button. */
     private boolean enabled;
 
@@ -115,11 +121,12 @@ public final class AiBrain implements AiContext {
     void runGraph() {
         drove = false;
         lastDrive = "";
+        lastAim = "";
         var status = controller.runner().tick(this);
         if (!drove) {
             vehicle.holdStill();
         }
-        last = "graph " + status + (drove ? lastDrive : ", nothing drove it: held still");
+        last = "graph " + status + (drove ? lastDrive : ", nothing drove it: held still") + lastAim;
     }
 
     /** Whatever the graph was doing stops; it starts from its root next time. */
@@ -183,6 +190,9 @@ public final class AiBrain implements AiContext {
             return List.of();
         }
         AABB box = new AABB(center.x - rx, center.y - ry, center.z - rz, center.x + rx, center.y + ry, center.z + rz);
+        if (filter == EntityFilter.VEHICLE) {
+            return vehiclesInside(sphere, center, rx, ry, rz);
+        }
         List<WorldRef> found = new ArrayList<>();
         for (LivingEntity entity : level().getEntitiesOfClass(LivingEntity.class, box, LivingEntity::isAlive)) {
             if (entity instanceof Player player && player.isSpectator() || !matches(entity, filter)) {
@@ -202,6 +212,39 @@ public final class AiBrain implements AiContext {
         return found;
     }
 
+    /**
+     * Other Sable sub-levels touching the shape (any part of one: the nearest point of its bounds), not this vehicle or
+     * anything joined to it. Each is a block in the middle of its plot, which {@link #locate} follows as it moves.
+     */
+    private List<WorldRef> vehiclesInside(boolean sphere, Vector3d center, double rx, double ry, double rz) {
+        SubLevel own = vehicle.subLevel();
+        java.util.Collection<SubLevel> joined = own == null ? List.of() : SubLevelHelper.getConnectedChain(own);
+        BoundingBox3d area = new BoundingBox3d(center.x - rx, center.y - ry, center.z - rz, center.x + rx, center.y + ry,
+                center.z + rz);
+        List<WorldRef> found = new ArrayList<>();
+        for (SubLevel ship : Sable.HELPER.getAllIntersecting(level(), area)) {
+            if (ship == own || joined.contains(ship) || ship.isRemoved()) {
+                continue;
+            }
+            BoundingBox3dc bounds = ship.boundingBox();
+            if (sphere) {
+                double dx = (Math.clamp(center.x, bounds.minX(), bounds.maxX()) - center.x) / rx;
+                double dy = (Math.clamp(center.y, bounds.minY(), bounds.maxY()) - center.y) / ry;
+                double dz = (Math.clamp(center.z, bounds.minZ(), bounds.maxZ()) - center.z) / rz;
+                if (dx * dx + dy * dy + dz * dz > 1.0) {
+                    continue;
+                }
+            }
+            BoundingBox3ic plot = ship.getPlot().getBoundingBox();
+            WorldRef middle = WorldRef.block((plot.minX() + plot.maxX()) / 2, (plot.minY() + plot.maxY()) / 2,
+                    (plot.minZ() + plot.maxZ()) / 2);
+            String name = ship.getName();
+            found.add(name == null || name.isBlank() ? middle
+                    : new WorldRef(WorldRef.Kind.BLOCK, null, middle.x(), middle.y(), middle.z(), name));
+        }
+        return found;
+    }
+
     @Override
     public boolean fire(int cannon, int ticks) {
         return vehicle.fire(cannon, ticks);
@@ -210,6 +253,33 @@ public final class AiBrain implements AiContext {
     @Override
     public void ceaseFire(int cannon) {
         vehicle.ceaseFire(cannon);
+    }
+
+    @Override
+    public Aim aimGun(int cannon, Vector3dc target, double tolerance) {
+        Aim aim = vehicle.aimGun(cannon, target, tolerance);
+        lastAim = String.format(java.util.Locale.ROOT, "; aiming %s at %.0f %.0f %.0f: %s",
+                cannon == 0 ? "all cannons" : "cannon " + cannon, target.x(), target.y(), target.z(), describe(aim));
+        return aim;
+    }
+
+    private static String describe(Aim aim) {
+        return switch (aim) {
+            case FAILED -> "can't (no such cannon, not assembled, or a fixed mount)";
+            case TURNING -> "turning";
+            case AIMED -> "aimed";
+            case BLOCKED -> "blocked: the shot would hit its own ship";
+        };
+    }
+
+    @Override
+    public Aim align(int cannon, Vector3dc target, double tolerance) {
+        drove = true;
+        Aim aim = vehicle.align(cannon, target, tolerance);
+        lastDrive = String.format(java.util.Locale.ROOT, ", turning %s to face %.0f %.0f %.0f: %s",
+                cannon == 0 ? "its cannon side (or front)" : "cannon " + cannon, target.x(), target.y(), target.z(),
+                describe(aim));
+        return aim;
     }
 
     /** How far away players see what a Print node says. */
@@ -233,6 +303,7 @@ public final class AiBrain implements AiContext {
             case ENTITY -> true;
             case FRIENDLY_MOB -> entity instanceof Mob && !(entity instanceof Enemy);
             case HOSTILE_MOB -> entity instanceof Enemy;
+            case VEHICLE -> false;
         };
     }
 

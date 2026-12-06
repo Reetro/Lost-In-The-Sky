@@ -229,5 +229,19 @@ public final class GraphRunner {
         public void ceaseFire(int cannon) {
             ai.ceaseFire(cannon);
         }
+
+        @Override
+        public Aim aimGun(int cannon, Vector3dc target, double tolerance) {
+            return ai.aimGun(cannon, target, tolerance);
+        }
+
+        @Override
+        public Aim align(int cannon, Vector3dc target, double tolerance) {
+            if (moved) {
+                return Aim.TURNING; // something else is moving it this tick
+            }
+            moved = true;
+            return ai.align(cannon, target, tolerance);
+        }
     }
 }

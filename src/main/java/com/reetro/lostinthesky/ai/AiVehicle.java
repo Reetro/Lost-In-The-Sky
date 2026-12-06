@@ -5,6 +5,7 @@ import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.api.SubLevelHelper;
 import dev.ryanhcode.sable.api.physics.handle.RigidBodyHandle;
 import dev.ryanhcode.sable.companion.math.BoundingBox3ic;
+import com.reetro.lostinthesky.ai.graph.AiContext;
 import dev.ryanhcode.sable.sublevel.SubLevel;
 import dev.ryanhcode.sable.sublevel.plot.PlotChunkHolder;
 import java.util.ArrayList;
@@ -98,7 +99,7 @@ final class AiVehicle {
     }
 
     @Nullable
-    private SubLevel subLevel() {
+    SubLevel subLevel() {
         return level() == null ? null : Sable.HELPER.getContaining(controller);
     }
 
@@ -216,6 +217,17 @@ final class AiVehicle {
         BlockLossWatch.watch(level, this, positions);
     }
 
+    /** Keeps every linked mount's cannon assembled (see {@link CannonFiring#hold}). */
+    void holdCannons(Level level) {
+        if (!controller.brain().isOn()) {
+            return;
+        }
+        for (BlockPos pos : guns.keySet()) {
+            CannonFiring.holdQuietly(level, pos);
+            CannonFiring.dropCasings(level, pos, !controller.spawned());
+        }
+    }
+
     /** Lets go of every linked cannon: the controller is gone. They disassemble, as a lever going off would. */
     void releaseCannons() {
         Level level = level();
@@ -225,6 +237,7 @@ final class AiVehicle {
         for (BlockPos pos : guns.keySet()) {
             CannonFiring.fire(level, pos, false);
             CannonFiring.hold(level, pos, false);
+            CannonFiring.dropCasings(level, pos, true);
         }
     }
 
@@ -244,6 +257,68 @@ final class AiVehicle {
      * autocannon for as long. One firing already keeps going until the later of the two. False if there's no such cannon
      * (or none are linked).
      */
+    /** The linked cannons with that number, or all of them for 0. */
+    private List<BlockPos> gunsNumbered(int cannon) {
+        return guns.entrySet().stream().filter(gun -> cannon == 0 || gun.getValue() == cannon).map(Map.Entry::getKey)
+                .toList();
+    }
+
+    /** See {@link com.reetro.lostinthesky.ai.graph.AiContext#aimGun}. */
+    AiContext.Aim aimGun(int cannon, Vector3dc target, double tolerance) {
+        Level level = level();
+        List<BlockPos> which = gunsNumbered(cannon);
+        if (which.isEmpty() || level == null) {
+            return AiContext.Aim.FAILED;
+        }
+        boolean all = true;
+        for (BlockPos pos : which) {
+            AiContext.Aim aim = GunAiming.aim(level, pos, target, tolerance);
+            if (aim == AiContext.Aim.FAILED || aim == AiContext.Aim.BLOCKED) {
+                return aim;
+            }
+            all &= aim == AiContext.Aim.AIMED;
+        }
+        return all ? AiContext.Aim.AIMED : AiContext.Aim.TURNING;
+    }
+
+    /** See {@link com.reetro.lostinthesky.ai.graph.AiContext#align}. */
+    AiContext.Aim align(int cannon, Vector3dc target, double tolerance) {
+        Level level = level();
+        if (level == null || !active || !pilot.canTurnOnTheSpot()) {
+            return AiContext.Aim.FAILED;
+        }
+        double gunX;
+        double gunZ;
+        Vector3d from;
+        if (cannon == 0 && !guns.isEmpty()) {
+            // 0 is "its cannons", as in Fire and Align Gun: the lowest-numbered one, whose side the others likely share.
+            cannon = guns.values().stream().min(Integer::compare).orElseThrow();
+        }
+        if (cannon == 0) {
+            Direction forward = frontFlipped ? facing().getOpposite() : facing();
+            gunX = forward.getStepX();
+            gunZ = forward.getStepZ();
+            from = middle(subLevel);
+        } else {
+            List<BlockPos> which = gunsNumbered(cannon);
+            // The side it was built to fire from, not where it's turned now: turned along the deck, it would bring
+            // the deck round with it.
+            Vector3d barrel = which.isEmpty() ? null : GunAiming.builtDirectionLocal(level, which.getFirst());
+            if (barrel == null || Math.hypot(barrel.x, barrel.z) < 0.05) {
+                return AiContext.Aim.FAILED; // no such cannon, none assembled, or it points straight up or down
+            }
+            gunX = barrel.x; // the plot's level frame is the vehicle's
+            gunZ = barrel.z;
+            from = GunAiming.mountPosition(level, which.getFirst());
+        }
+        navigator.reset();
+        double toX = target.x() - from.x;
+        double toZ = target.z() - from.z;
+        boolean facing = pilot.face(motion, list, gunX, gunZ, motion.localX(toX, toZ), motion.localZ(toX, toZ),
+                Math.toRadians(tolerance));
+        return facing ? AiContext.Aim.AIMED : AiContext.Aim.TURNING;
+    }
+
     boolean fire(int cannon, int ticks) {
         List<BlockPos> which = guns.entrySet().stream().filter(gun -> cannon == 0 || gun.getValue() == cannon)
                 .map(Map.Entry::getKey).toList();
@@ -259,7 +334,7 @@ final class AiVehicle {
             boolean already = firing.containsKey(pos);
             firing.merge(pos, Math.max(1, ticks), Math::max);
             if (!already && level.isLoaded(pos)) {
-                CannonFiring.fire(level, pos, true);
+                CannonFiring.fire(level, pos, safeToFire(level, pos));
             }
         }
         return true;
@@ -292,7 +367,7 @@ final class AiVehicle {
                 if (wanted != null) {
                     firing.put(entry.getKey(), wanted);
                     if (level.isLoaded(entry.getKey())) {
-                        CannonFiring.fire(level, entry.getKey(), true);
+                        CannonFiring.fire(level, entry.getKey(), safeToFire(level, entry.getKey()));
                     }
                 }
             } else {
@@ -309,8 +384,17 @@ final class AiVehicle {
                 }
             } else {
                 entry.setValue(entry.getValue() - 1);
+                if (level.isLoaded(entry.getKey())) {
+                    // Holds fire while the barrel points into the vehicle itself (a burst, a turning ship).
+                    CannonFiring.fire(level, entry.getKey(), safeToFire(level, entry.getKey()));
+                }
             }
         }
+    }
+
+    /** It wouldn't hit its own vehicle, pointing where it does now. */
+    private static boolean safeToFire(Level level, BlockPos mount) {
+        return !GunAiming.pointsAtOwnShip(level, mount);
     }
 
     /**
@@ -371,6 +455,7 @@ final class AiVehicle {
                 }
                 if (level() != null) {
                     CannonFiring.hold(level(), pos, false); // let go: it disassembles, as a lever going off would
+                    CannonFiring.dropCasings(level(), pos, true);
                 }
                 controller.sendData();
                 controller.setChanged();
@@ -434,12 +519,16 @@ final class AiVehicle {
         if (level.getGameTime() % 20 == 0) {
             watchBlocks(level);
         }
-        // Linked mounts keep their cannons assembled (after loading too). Cheap once they're held.
+        // Linked mounts keep their cannons assembled while the controller is on (after loading too). Off, they let go
+        // and the cannons are blocks again, so a schematic saved then has them: an assembled cannon is an entity, and
+        // schematics only keep blocks. Cheap once nothing changes.
         if (level.getGameTime() % 20 == 0) {
+            boolean on = controller.brain().isOn();
             for (BlockPos pos : guns.keySet()) {
                 if (level.isLoaded(pos)) {
-                    CannonFiring.hold(level, pos, true);
+                    CannonFiring.hold(level, pos, on);
                 }
+                CannonFiring.dropCasings(level, pos, !controller.spawned());
             }
         }
         subLevel = subLevel();
@@ -606,6 +695,8 @@ final class AiVehicle {
         learner.update(motion, list, pilot, TICK);
         if (!learner.running()) {
             forgetRoute();
+            controller.sendData(); // clients get what it learned (see write)
+            controller.setChanged();
             return true;
         }
         return false;
@@ -708,7 +799,9 @@ final class AiVehicle {
             CompoundTag entry = new CompoundTag();
             entry.putLong("offset", pos.subtract(origin).asLong());
             entry.putDouble("min", control.min);
-            if (!clientPacket && control.learned) {
+            // Sent to clients too: Create's Schematic and Quill saves ships from the client's copy, and a ship saved
+            // with what it learned doesn't test its controls again when it's placed or spawned.
+            if (control.learned) {
                 for (int axis = 0; axis < Motion.AXES; axis++) {
                     entry.putDouble("effect" + axis, control.effect[axis]);
                 }
