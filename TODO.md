@@ -9,24 +9,195 @@ Goal: island regions belong to factions, and faction airships (real Create Aeron
 - [ ] Pick each region's faction from world seed + layer salt + region coords, like `IslandMath` does for islands. Allow unclaimed regions.
 - [ ] Add `SkyWorld#factionAt(layer, x, z)` so the feature, structures and spawners agree on territory. No saved data needed.
 
-### 2. `sky_faction` datapack registry
-Files in `data/<ns>/lost_in_the_sky/sky_faction/`. Fields:
-- [ ] layers, weight, minimum distance from spawn
-- [ ] look: banner pattern/colors, block palette for its builds
-- [ ] members: entity types + gear (like `sky_encounter` entities; missing mods skipped)
-- [ ] stance: always hostile, or neutral until provoked
-- [ ] ships: list of `sky_airship` entries
+### 2. Randomly generated factions (Justin, 2026-12-06)
+Every world gets its own set of factions and alliances, rolled from the world seed. The datapack doesn't list the factions themselves, it lists **faction types** (what a kind of faction can be); the generator rolls actual factions from them.
+
+How we'd do it:
+- **Faction types**, `sky_faction_type` registry, files in `data/<ns>/lost_in_the_sky/sky_faction_type/`. One per kind of faction (sky pirates, merchant guild, militia, cultists, scholars...):
+  - weight, layers it can live on, min/max count per world, minimum distance from spawn
+  - name parts: word lists for generated names (`"The {adjective} {noun} {group}"` -> "The Crimson Gale Armada"); a type can also give a fixed name
+  - look: banner patterns and color pools (one rolled per faction), block palette for its builds
+  - members: entity types + gear (like `sky_encounter` entities; missing mods skipped)
+  - ships: list of `sky_airship` entries
+  - default stance: always hostile, or neutral until provoked
+  - personality ranges: a few 0..1 values the generator rolls inside (e.g. `aggression`, `greed`, `order`, `faith`), which decide who likes whom
+  - `likes` / `hates`: other faction types it's pushed toward or against (pirates hate merchants), as a bias, not a rule
+  - `fixed: true` lets a modpack force one hand-made faction into every world (old `sky_faction` idea, still possible)
+- **Archetypes** (Justin, 2026-12-06): every faction has one, and it's what a faction type is. The generator can roll the same archetype more than once per world (two rival pirate clans), each with its own name, colors and personality. The mod ships these three:
+  1. **Merchant** (`lost_in_the_sky:merchant`)
+     - Personality: high `greed` and `order`, low `aggression`. Likes militia-like types, hates Pirates.
+     - Starts Neutral; never attacks first, only defends its convoys.
+     - Names: "The {Gilded/Silver/Amber} {Wind/Route/Anchor} {Company/Guild/Exchange}".
+     - Look: clean blocks (planks, copper, glass, white/gold wool), banners with coins/stripes.
+     - Members: wandering-trader / villager types with guards.
+     - Ships: cargo haulers that are slow and lightly armed, with escorts. Behavior: `patrol` along trade routes between their islands, flee when attacked.
+     - Reputation up: deliveries, trading, protecting convoys, sinking pirates. Down: robbing cargo, attacking convoys.
+     - Rewards: best trades (ship parts, rare blocks), safe docking at trading posts, maps to other islands.
+  2. **Pirate** (`lost_in_the_sky:pirate`)
+     - Personality: high `aggression` and `greed`, low `order`. Hates Merchants; mixed with Junkers.
+     - Starts Hostile; attacks ships in its regions.
+     - Names: "The {Crimson/Black/Howling} {Gale/Storm/Fang} {Raiders/Armada/Brethren}".
+     - Look: dark wood, black/red wool, skull-ish banners.
+     - Members: pillagers / vindicators (later custom pirates).
+     - Ships: fast raiders with big cannons. Behavior: `broadside`, chase cargo ships, retreat when badly damaged.
+     - Reputation up: sinking merchant ships, raiding merchant outposts, paying tribute. Down: killing pirates, escorting merchants.
+     - Rewards: black-market trades (stolen goods, cheap ammo), Friendly+ pirates leave you alone or join your raids.
+  3. **Junker** (`lost_in_the_sky:junker`)
+     - Personality: middle `aggression`, low `order`, high `greed` for scrap. Neutral to most; dislikes whoever is strongest nearby.
+     - Starts Unfriendly; attacks wrecks and weakened ships, not healthy ones.
+     - Names: "The {Rusted/Patchwork/Scrap} {Cog/Bolt/Heap} {Clan/Crew/Yard}".
+     - Look: mismatched blocks (scrap metal, cobble, rusty copper, mossy stone), patched banners.
+     - Members: zombie-villager / piglin-like scavengers (later custom).
+     - Ships: patched-together ships built from mixed parts, uneven but tough. Behavior: scavenge, follow fights and pick at the loser, salvage wrecks.
+     - Reputation up: selling them scrap and wrecks, giving them broken ship parts. Down: stealing from their junkyards, sinking their salvagers.
+     - Rewards: cheap repairs and used ship parts, salvage tools, junkyard islands where you can strip wrecks.
+  - Fit the archetype into the code as the `sky_faction_type` file itself (`archetype` id = file id), plus an `archetype_behavior` field the attack spawner and AI graphs read (`trader`, `raider`, `scavenger`), so new archetypes from modpacks can reuse a behavior.
+  - [ ] Write the three JSON files and their name word lists.
+  - [ ] Each archetype gets a starter AI graph for its ships (`ship_graphs/`), built from existing nodes: merchant patrol + flee, pirate chase + broadside, junker follow fights + salvage.
+- **Generator**, `faction/FactionGenerator`, plain Java so it can be tested standalone like `IslandMath`:
+  1. Roll a faction count (config, e.g. 6-10) and pick types by weight (respect each type's min/max).
+  2. For each: name, colors/banner, personality values, home layer(s).
+  3. Relations: a -100..100 score for every pair = personality similarity (close values like each other, `order` vs low `order` clash) + `likes`/`hates` bias + a random roll.
+  4. Alliances: group factions whose relations are all above +40 into alliances (greedy, best pairs first, at most 3 per alliance, a faction is in one alliance at most). Pairs below -40 are at war (enemies). The rest are neutral.
+  5. Fix-ups so it's always interesting: every faction has at least one enemy (otherwise lower its worst relation), no alliance holds more than half of all factions, and each layer has at least two factions that aren't allied.
+  6. Territory: give each faction a few region "capitals" on its layers and assign regions by nearest capital (Voronoi on the region grid from section 1), so a faction's regions sit together. Put enemies next to each other more often than not, so borders are war zones.
+- [ ] **Save the result** in a `SavedData` (`FactionWorld`) on first world load, instead of re-rolling from the seed each time: otherwise adding a mod or a datapack faction type would reshuffle every faction in an existing world. Re-roll only with a command (`/faction regenerate`, op, warns).
+- [ ] `SkyWorld#factionAt(layer, x, z)` reads territory from it (section 1).
+- [ ] Standalone test: generate for 1,000 seeds and check the fix-up rules hold, names don't repeat in a world, every faction gets territory.
+- **Factions interact with each other** (Justin, 2026-12-06): allies defend each other; factions at war have a chance to attack each other.
+  - Only near players: the world isn't simulated where nobody is (unloaded chunks), so fights are *spawned* where a player can see them, and everything far away is a cheap off-screen roll (below).
+  - **Faction encounter spawner** (alongside the attack spawner in section 7, sharing its caps): every N seconds per player in the sky, roll for a faction event nearby. The chance goes up near borders between enemies (section 1 territory) and with how much they hate each other (relation -40 -> small, -100 -> high). Events:
+    - Skirmish: a ship from each side, spawned out of sight, already fighting.
+    - Raid: one faction's ships attack the other's outpost or convoy (pirates on a merchant convoy, junkers picking at a wreck).
+    - Patrol meeting: two enemy patrols run into each other; each rolls whether to attack (`aggression`) or back off.
+    - Never between allies or neutrals (later: neutrals may fight over a rare event).
+  - **Allies defend each other**: when a faction ship or outpost is attacked (by a player, a mob or another faction), it sends out a distress call: every allied ship within ~200 blocks comes to help (and its own faction's ships too); allied outposts within range may launch a defender. How likely an ally answers depends on their relation (+40 sometimes, +100 always) and the ally's `aggression`. Neutrals ignore it; the attacker's allies may answer the other side, so fights can grow.
+  - **Who targets whom**: a faction ship or member attacks: members of enemy factions, players whose reputation with it is Hostile or worse, and anyone who just hit it or an ally (remembered for a few minutes). Never allies. Same rules for outpost guards.
+  - **Reputation from it**: joining a fight changes reputation like any kill (spillover does the rest), and helping a faction's ship in a fight counts as extra (+). Firing on an ally's ship while it fights alongside them angers the whole alliance.
+  - **Off-screen wars**: once per in-game day, roll each enemy pair: a win/loss shifts a little territory (regions near players don't change while they're there) and nudges relations. Announce big ones in chat ("The Crimson Gale Armada sacked a Gilded Route Company outpost"). Ties into alliances changing over time (next point).
+  - [ ] `FactionRelations` (plain Java): who is enemy/ally/neutral, should X attack Y, does ally Z answer a distress call (with standalone tests).
+  - [ ] Faction data attachment on members and the faction id on AI Controllers (section 3) is what lets ships and mobs tell sides apart.
+  - [ ] AI graph pieces for faction ships (`docs/creating-nodes.md`): a `Distress Call` event (fires when an ally nearby asks for help, outputs where), a `Call for Help` task, `Is Enemy`/`Is Ally` (World Ref -> Boolean), and a `faction` option on Collision. Each archetype's starter graph uses them: merchants call for help and flee, pirates answer pirate calls and join fights against merchants, junkers come to fights late and go for the wreck.
+  - [ ] Mob-vs-mob fighting for members: target goals so faction mobs attack enemy faction mobs and help allies (like iron golems defend villagers).
+- [ ] Later, alliances that change over time: relations drift slowly, a big event (a player wiping out a faction's outpost, a war won) can break or form an alliance, announced in chat. Start with fixed alliances.
 
 ### 3. Hook into existing content
-- [ ] Optional `factions` filter on `sky_encounter` and `sky_jigsaw`, so outposts, villages and bosses only appear in that faction's regions.
-- [ ] Faction members get a data attachment with their faction: members don't fight each other, and they know which player attacked them.
+- [ ] Optional `faction_types` filter on `sky_encounter` and `sky_jigsaw`, so outposts, villages and bosses only appear in regions of that kind of faction (filter by type, since factions are generated).
+- [ ] Faction members get a data attachment with their faction: members don't fight each other or their allies, they fight enemies they meet, and they know which player attacked them.
+- [ ] Spawned faction ships: the AI Controller gets a faction id, so graphs can tell friend from foe (see AI graph below).
 
-### 4. Reputation
-- [ ] Per-player, per-faction score in a player data attachment.
-- [ ] Killing members lowers it; quests raise it.
-- [ ] Commands + small API so KubeJS and FTB Quests can read/change it.
-- [ ] Score controls how often and how hard ships attack.
-- [ ] Progression: faction boss drops or reputation levels unlock the next tier's airship parts.
+### 3b. Faction bases and the Faction Controller (Justin, 2026-12-06)
+Every faction base (outpost, trading post, junkyard, hangar: `sky_jigsaw` structures) has one hidden **Faction Controller** block that runs it: who owns it, reputation, trade unlocks, and taking it over.
+
+The block (`faction_controller`):
+- [ ] Invisible like a barrier (`RenderShape.INVISIBLE`, no collision); shown only in creative while holding one (particle, like barrier/light blocks), so builders can see it in templates. Unbreakable in survival (hardness -1), so a base can't be cheesed by digging it out; it changes hands by capture (below).
+- [ ] Placed by hand inside structure templates. On first load it binds itself: the faction of the region it's in (`SkyWorld#factionAt`), unless the block's data asks for an archetype or base type. Fields in its block entity: faction id, base type, radius (default 48), guard list, capture state.
+- [ ] Registers itself in a `SavedData` (`FactionBases`: position, faction, base type), so distress calls, off-screen wars, `/faction info` and maps know where bases are even when unloaded.
+
+Reputation (the controller is where reputation is earned and spent locally):
+- [ ] Watches its radius: killing its guards, breaking its blocks, stealing from its chests (-); deliveries and quests turned in at the base, defending it during an attack (+). All through `FactionReputation`, so spillover applies.
+- [ ] Hostile-or-worse players in the radius: guards attack, defenders launch (section 2 distress calls). Friendly+: the guns stay quiet and you can dock.
+
+Trade unlocks:
+- [ ] `sky_faction_trades` registry: per archetype (and optional base type), a list of trades, each with the minimum reputation tier. Merchant trading posts sell the most; pirate bases sell stolen goods; junkyards buy scrap and sell used parts.
+- [ ] The faction's traders (villager or trader NPCs spawned and respawned by the controller) get their offers from the controller, built from the player's tier when they open the trade screen. Trades above your tier are shown locked, with the tier needed ("Honored"), so players know what to aim for.
+- [ ] Quest board: each base's controller hands out the faction's quests (section 4b).
+
+Taking over bases (Justin's idea, 2026-12-06: factions taking over other bases):
+- [ ] **Capture**: a base's guards are all dead (and its defending ships gone), then the attacker holds the base: stays within the radius for N seconds (e.g. 60) with no defender alive. A boss bar shows progress; defenders coming back pause it. Then the controller flips to the attacker: new banners (swap the old faction's banner blocks/colors for the new one's palette), new guards and traders of the new faction, new trade list.
+- [ ] **Factions take each other's bases**: a raid event (section 2) that wins near a player runs the same capture on screen. Off-screen wars flip unloaded bases by roll. Losing bases loses territory; a faction with no bases left is gone (announce it; its members become leaderless raiders, or it may come back later).
+- [ ] **Players take bases**: same capture by a player. The base then belongs to the player (or their team): no guards respawn, the trades stop, but they keep the base and its hangar. The old owner's reputation drops hard, its enemies like you more (spillover), and its ships come to take it back now and then.
+- [ ] **Players hand bases over**: a player who holds a base can give it to a faction they're Friendly+ with (big reputation gain), which then garrisons it.
+- [ ] **Factions attacking players' own builds** (not structures): risky (griefing on servers). Off by default with a config option: only bases a player built a claim block for (a player version of the controller), only by factions hostile to them, and only while the player is within range so they can defend.
+- [ ] Recapture: a faction that lost a base sends raids to take it back, more often the closer it is to its other territory.
+
+### 4. Reputation (Justin, 2026-12-06: gaining it with one faction makes others mad)
+How we'd do it:
+- Score per player per faction, -1000..1000, starting from each faction's default stance (hostile types start lower). Tiers: Hated, Hostile, Unfriendly, Neutral, Friendly, Honored, Exalted.
+- **Spillover**: every direct change to faction F also changes every other faction G by `change x relation(F, G) / 100 x 0.5`. So helping F raises its allies a bit and angers its enemies; hurting F pleases its enemies. Only direct changes spill (no chains), so one action can't snowball around the whole web.
+  - Example: +100 with the Merchant Guild; its ally the Militia (relation +70) gets +35; its enemy the Sky Pirates (relation -80) gets -40.
+- What changes it: killing a member (-), killing an enemy's member (+ through spillover), sinking/capturing a faction ship, destroying outposts, faction quests and deliveries (+), trading.
+- What it controls:
+  - Attack spawner (section 7): Hostile or worse = their ships hunt you in their regions; Unfriendly = patrols attack if you come close; Friendly+ = their ships leave you alone, Honored+ may escort you or join fights against their enemies.
+  - Trades: villagers/traders in a faction's regions unlock trades by tier (Ideas: "Unlock trades with villagers depending on the faction").
+  - Quests: the mod's own faction quests, gated by tier (section 4b).
+  - Docking: Friendly+ outposts don't shoot when you land.
+  - Progression: reputation tiers or faction boss drops unlock the next tier's airship parts (KubeJS).
+- **Picking a faction** (Justin, 2026-12-06: once you pick a faction you're locked out of the others):
+  - Before picking, a player is a free agent: reputation works as above with everyone, but quests and trades stop at Friendly with any faction.
+  - At Friendly with a faction, its quest giver offers to let you **pledge** to it. Pledging is the choice: Honored and Exalted (their best quests, trades and vehicle parts) only open for its members.
+  - Pledged: every other faction is locked out. Their quest boards and traders won't deal with you, and you can't pledge to them. Allies of your faction still don't attack you and still fight alongside you, but they don't give you quests or trades either.
+  - Reputation with the others keeps moving (spillover still makes enemies of your faction hate you), it just can't unlock anything.
+  - Pledge stored with the reputation data; shown on the reputation screen; `/faction pledge <player> <faction|none>` for ops.
+  - Open: can a player ever leave (e.g. a costly betrayal quest), or is it for good? Planned as for good until Justin decides.
+- [ ] Store it in a `SavedData` keyed by player UUID (works for offline players; stays per player even in a group, groups just give every member the same gains, section 4b), synced to the client for a reputation screen.
+- [ ] `FactionReputation` plain Java (scores, tiers, spillover) with a standalone test.
+- [ ] Commands: `/faction list`, `/faction info <faction>` (type, alliance, enemies, territory near you), `/faction rep <player> [get|set|add] <faction> [amount]` (add spills over; set doesn't).
+- [ ] Small API + events (`ReputationChangedEvent`) so KubeJS scripts can read and change it (plain NeoForge events, no dependency on other mods).
+- [ ] Feedback: a toast or action bar line on every change ("+20 Merchant Guild, -10 Sky Pirates") so players see the cost of picking a side.
+- [ ] Client screen: every known faction, its banner, tier, allies and enemies.
+- [ ] AI graph nodes (`docs/creating-nodes.md`): `Get Reputation` (faction + player -> Number), `Is Enemy` (World Ref -> Boolean: player by reputation, mob or ship by faction relations), and a `faction` Trigger option on Collision (enemy / ally / neutral). Lets graphs decide who to shoot.
+
+### 4b. Faction quests (Justin, 2026-12-06: quests depend on your reputation)
+Factions give out quests at their bases; which ones you get depends on your reputation tier with that faction. Quests are rolled (generated), not hand-written, so they fit the world's own factions, allies and enemies.
+
+How we'd do it:
+- **Fully random quests** (Justin, 2026-12-06): no hand-written quests. A generator (`FactionQuests`) builds each quest out of parts, every part rolled:
+  1. **Objective**: picked by weight from what the giver's archetype and your tier allow (list below).
+  2. **Target**: from the world as it is now: which enemy faction (by relation, and by who it's at war with right now), which of their ships, bases or members, which wreck, which island.
+  3. **Where**: a real place: an island, a base, an enemy border region; picked by distance from the giving base (farther = harder = better reward).
+  4. **Amount and difficulty**: how many items/kills, how big a convoy, how long to defend, scaled by tier and distance.
+  5. **Twist** (optional, ~30%): a time limit, a rival faction's ships interfering, the cargo is fragile (convoy can't take damage), bring it back without being seen, the target ship is a named ace.
+  6. **Chain** (optional, Friendly+): 2-4 linked quests, each rolled from the result of the last (find the pirate hideout -> sink its guard ship -> capture the base).
+  7. **Reward**: vehicle parts rolled from the archetype + tier loot table, sized by the quest's difficulty score (steps 3-5).
+  8. **Text**: title and description put together from word lists per archetype ("{Giver name} needs {amount} {item} at {base} before the {enemy} {raid word}"), so every quest reads differently.
+  - The datapack doesn't list quests, it lists the **pieces**: objective types with their ranges, twists, chain shapes, word lists (`sky_quest_objective`, `sky_quest_twist` registries per archetype and tier). Modpacks add pieces, not quests.
+  - Seeded from world seed + base + day + player, so a base's board is the same for one player on one day (no re-opening to re-roll), but different for every player, base and day.
+- **Objective types** (each a small Java class, so modpacks/KubeJS can add more):
+  - `deliver`: bring items to this base or another base (cargo runs).
+  - `kill`: kill N members of a faction (by relation: `enemy`, or a named one).
+  - `sink_ship`: destroy or capture a ship of a faction (its AI Controller broken or crew killed).
+  - `escort`: keep a spawned convoy ship alive until it reaches a base.
+  - `defend`: hold off a raid at this base for N minutes.
+  - `capture_base`: take an enemy base for this faction (it gets the base, section 3b).
+  - `salvage`: bring wreck parts / specific blocks from a wreck.
+  - `explore`: reach an island, layer or structure and come back.
+- **By tier**:
+  - Hated/Hostile: none, except **amends** quests (pay tribute, return stolen goods) that bring you back up to Unfriendly.
+  - Unfriendly: amends and simple deliveries.
+  - Neutral: deliveries, salvage, explore, small kill jobs.
+  - Friendly: escorts, defend the base, sink a ship. Also the pledge offer (section 4).
+  - Honored (pledged members only): capture an enemy base, hunt an enemy faction's named ship.
+  - Exalted (pledged members only): faction boss fight, the faction's best vehicle parts.
+  - Once pledged, only your own faction's board gives you anything (section 4).
+- **By archetype** (from the archetypes above):
+  - Merchant: deliveries, escorts, sinking pirates, finding new trade islands.
+  - Pirate: raiding merchant convoys, sinking ships, stealing cargo from a merchant base, paying tribute.
+  - Junker: salvage wrecks, bring scrap, strip a downed ship, "acquire" parts from someone else's base.
+- **Rewards** (Justin, 2026-12-06: only vehicle parts, never bases; players can build their own): reputation (with spillover, so a quest against an enemy makes that enemy and its allies mad, by design) plus **vehicle parts**: airship/vehicle blocks and items (propellers, burners, balloons, cannons, armor plating, controllers...), better parts at higher tiers, each archetype with its own kind (merchant: cargo/engines, pirate: guns/speed, junker: tough used parts, repairs). Rewards come from a loot table per archetype + tier (`data/<ns>/loot_table/faction_rewards/...`), so the pack sets which parts and ties them into the KubeJS progression. Show the reputation cost up front on the quest ("+60 Gilded Route Company, -30 Crimson Gale Armada").
+- **Rules**: at most 3 active quests per faction per player; each base offers 3-5 at a time, re-rolled once per in-game day; optional time limits (escort/defend are timed); failing or abandoning costs a little reputation.
+- **Groups** (Justin, 2026-12-06: players group up, do quests together and gain the same reputation):
+  - The mod's **own group system**, no extra dependency (Justin, 2026-12-06: no FTB Teams/FTB Quests): `/skygroup create|invite <player>|join|leave|kick <player>|list`, a leader (passes on if they leave), max ~8 players, saved in a `SavedData` so groups survive restarts. Members see each other's names in the reputation screen and group quests in the HUD tracker. Later maybe a small group tab in the faction screen instead of commands.
+  - Reputation stays per player, but anything a group quest gives, **every member gets the same**: the same reputation change (and the same spillover), and each member their own roll of the vehicle-part reward. Being in a group never splits or shrinks it.
+  - Quest progress is **shared**: kills, deliveries and ships sunk by any member count for the whole group; any member can hand in at the giver. Members must have been within ~128 blocks of the action (or aboard the same ship) at some point during the quest to get the reward, so an AFK member at home gets nothing.
+  - Taking a group quest: the leader (or any member) takes it from the board for the whole group. The group's board is rolled for the group (seeded by world + base + day + group id) and its tier is the **lowest** tier any member has with that faction, so a new player can't be carried into Exalted quests.
+  - Pledges: a group can only take a faction's quests if every member may (pledged to that faction, or a free agent within the free-agent limit). Members pledged to different factions can still group and fly together, but share only quests nobody is locked out of. Their factions' war doesn't make them hostile to each other.
+  - Reputation from fighting (kills, sinking ships, captures outside quests) also goes to every member nearby, so a gunner gets the same as the pilot.
+  - Leaving mid-quest: you keep your own copy of the progress so far, but can't finish it alone if it was a group quest (it shows as failed for you, no penalty). Joining mid-quest: you join it from that point.
+  - Difficulty scales a little with group size (more enemy ships for `defend`/`escort`/`sink_ship`), so groups still have to work.
+
+Tasks:
+- [ ] `FactionQuests` plain Java: building quests from rolled pieces + tier + relations (standalone test: no quest asks you to hurt the giver or its allies, every tier has something to do).
+- [ ] Per-player quest state in a `SavedData` (active, progress, done), synced to the client. Group quests keep one shared progress record that every member's state points at.
+- [ ] `FactionGroups`: the built-in groups (members, leader, invites, `GroupChangedEvent`), plain Java core with a standalone test.
+- [ ] Reward split check: every eligible member gets the full reputation and their own reward roll; the "was nearby" tracker per member per quest.
+- [ ] Objective tracking from game events (kills via the faction attachment, item hand-in at the controller, ship sunk, base captured, position reached).
+- [ ] Quest board screen opened from the base's quest giver (NPC spawned by the Faction Controller); active quests listed in the faction/reputation screen with a small HUD tracker.
+- [ ] Quest givers in a base you're Hostile with won't talk (or attack); the board shows only amends quests.
+- [ ] Spawning for `escort`/`defend`/`sink_ship`: through the same spawner and caps as section 7.
+- [ ] Events (`FactionQuestCompletedEvent`) and datapack quest pieces (objectives, twists) so modpacks can add to quests; plain NeoForge events, no dependency on any quest mod.
+- [ ] Write starter pieces (objectives, twists, chain shapes, word lists) for each archetype and tier.
+- [ ] Standalone test of the generator over many seeds: every archetype and tier gets varied quests, targets always exist in the world, difficulty scores and rewards line up.
 
 ### 5. Airships built like a player would
 Workflow:
@@ -166,7 +337,7 @@ Order: speed and turning, saved learning + spawning a saved ship, range band + t
 - [ ] Invisible brain on hostile ships
 - [ ] Allow players to have a crew (Pay your crew in emeralds)
   - [ ] Automate tasks for the player 
-- [ ] Faction reputation (This will be dynamic if you have high standing it lower with another faction)
+- [ ] Faction reputation (This will be dynamic if you have high standing it lower with another faction) (planned in Factions sections 2 and 4 at the top)
   - [ ] Factions have quests you do
   - [ ] Unlock trades with villagers depending on the faction
 - [ ] Random encounters

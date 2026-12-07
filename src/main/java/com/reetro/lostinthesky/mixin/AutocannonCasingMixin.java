@@ -10,12 +10,14 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import rbasamoyai.createbigcannons.cannon_control.contraption.MountedAutocannonContraption;
 import rbasamoyai.createbigcannons.cannon_control.contraption.PitchOrientedContraptionEntity;
+import rbasamoyai.createbigcannons.cannons.autocannon.breech.AbstractAutocannonBreechBlockEntity;
 import rbasamoyai.createbigcannons.munitions.autocannon.AutocannonAmmoItem;
 
 /**
- * Autocannons on ships spawned by {@code /spawnship} drop no spent casings: an enemy ship firing bursts would litter the
- * ground. CBC throws one out per shot only if the round has a spent item, so here there's none
- * ({@link CannonFiring#noCasings}). Players' own ships keep CBC's behaviour.
+ * Autocannons on ships spawned by {@code /spawnship} drop no spent casings (an enemy ship firing bursts would litter the
+ * ground: CBC throws one out per shot only if the round has a spent item, so here there's none,
+ * {@link CannonFiring#noCasings}) and need no ammo box: every shot is {@link CannonFiring#freeRound}, an AP cartridge,
+ * instead of a round from the breech, and any ammo they have is left alone. Players' own ships keep CBC's behaviour.
  */
 @Mixin(MountedAutocannonContraption.class)
 public abstract class AutocannonCasingMixin {
@@ -29,5 +31,19 @@ public abstract class AutocannonCasingMixin {
             return ItemStack.EMPTY;
         }
         return original.call(round, stack);
+    }
+
+    @WrapOperation(method = "fireShot", at = @At(value = "INVOKE",
+            target = "Lrbasamoyai/createbigcannons/cannons/autocannon/breech/AbstractAutocannonBreechBlockEntity;extractNextInput()Lnet/minecraft/world/item/ItemStack;"))
+    private ItemStack lostinthesky$freeAmmoOnSpawnedShips(AbstractAutocannonBreechBlockEntity breech,
+                                                         Operation<ItemStack> original,
+                                                         @Local(argsOnly = true) PitchOrientedContraptionEntity entity) {
+        if (entity.getController() instanceof BlockEntity mount && mount.getLevel() != null) {
+            ItemStack free = CannonFiring.freeRound(mount.getLevel(), mount.getBlockPos());
+            if (free != null) {
+                return free;
+            }
+        }
+        return original.call(breech);
     }
 }

@@ -105,6 +105,9 @@ public class AiSpeedControllerBlockEntity extends SplitShaftBlockEntity {
             member.setSpeed((float) (member.getTheoreticalSpeed() * factor));
             member.onSpeedChanged(before);
             member.sendData();
+            // Saved with its new speed, or the world keeps the old one: loaded again, the controller says one speed and
+            // the shafts after it another, and Create breaks the controller for the clash (Justin's, 2026-12-06).
+            member.setChanged();
         }
         networkDirty = true; // work out the stress again
         setChanged();

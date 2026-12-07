@@ -97,6 +97,39 @@ public final class CannonFiring {
         }
     }
 
+    /** The round spawned ships' autocannons fire, made once. */
+    private static net.minecraft.world.item.ItemStack freeRound;
+
+    /**
+     * For the mixin: the round a spawned ship's autocannon fires instead of taking one from an ammo box, so it needs
+     * none, and any it has is never used: an armour-piercing autocannon cartridge. Null for any other cannon, which uses
+     * its ammo as usual.
+     */
+    @org.jetbrains.annotations.Nullable
+    public static net.minecraft.world.item.ItemStack freeRound(Level level, BlockPos pos) {
+        if (!noCasings(level, pos)) {
+            return null;
+        }
+        if (freeRound == null) {
+            freeRound = defaultRound();
+        }
+        return freeRound.isEmpty() ? null : freeRound.copy();
+    }
+
+    /** An armour-piercing autocannon cartridge, or empty if CBC hasn't got those items. */
+    private static net.minecraft.world.item.ItemStack defaultRound() {
+        var items = net.minecraft.core.registries.BuiltInRegistries.ITEM;
+        var cartridge = items.getOptional(net.minecraft.resources.ResourceLocation.parse("createbigcannons:autocannon_cartridge"));
+        var shell = items.getOptional(net.minecraft.resources.ResourceLocation.parse("createbigcannons:ap_autocannon_round"));
+        if (cartridge.isEmpty() || shell.isEmpty()) {
+            return net.minecraft.world.item.ItemStack.EMPTY;
+        }
+        net.minecraft.world.item.ItemStack stack = new net.minecraft.world.item.ItemStack(cartridge.get());
+        rbasamoyai.createbigcannons.munitions.autocannon.AutocannonCartridgeItem.writeProjectile(
+                new net.minecraft.world.item.ItemStack(shell.get()), stack);
+        return stack;
+    }
+
     /** For the mixin: the cannon on this mount drops no spent casings. */
     public static boolean noCasings(Level level, BlockPos pos) {
         Set<BlockPos> set = NO_CASINGS.get(level);

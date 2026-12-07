@@ -15,7 +15,8 @@
     "LevelSetBlockMixin",
     "ControlledContraptionGraceMixin",
     "MountedCannonGraceMixin",
-    "AutocannonCasingMixin"
+    "AutocannonCasingMixin",
+    "BigCannonFreeShotMixin"
   ],
   "injectors": {
     "defaultRequire": 1
