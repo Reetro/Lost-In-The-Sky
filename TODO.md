@@ -263,6 +263,7 @@ Brain loop per linked cannon:
 - [ ] Server tick every N seconds: for each player in the sky (above the lower layer, or riding a ship), get the region's faction and the player's reputation.
 - [ ] Roll for an attack, scaled by layer, reputation and time since the last attack; spawn ~100-150 blocks away, out of sight.
 - [ ] Optional: faction outposts (`sky_jigsaw`) act as hangars; destroying one stops attacks in that region for a while.
+- [ ] Faction filtering for spawned airships (Justin, 2026-12-07). Collision's Vehicle trigger finds any vehicle (sub-levels with a `lost_in_the_sky:vehicle_parts` block), so a spawned faction ship would also go after its own faction's ships and its allies. Give each spawned ship a faction (`/spawnship` and the attack spawner set it on its AI Controllers, like the `spawned` mark) and let Collision filter by it: e.g. Trigger options or a filter for enemies of my faction / my faction / allies / players' ships, using the alliances from section 2 and the player's reputation from section 4. Players' own ships have no faction.
 
 ### 8. Hostile mode for the AI Controller (ideas, 2026-11-29)
 Builds on the AI Controller (see AGENTS.md): a controller that learns what its linked controls do and finds its way with A*.

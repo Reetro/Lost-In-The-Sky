@@ -12,7 +12,8 @@ public enum EntityFilter {
     HOSTILE_MOB,
     /**
      * Other vehicles: Sable sub-levels (Create Aeronautics airships and planes, Offroad cars...), not the one it's on or
-     * anything joined to it. Found as a block in the middle of the vehicle, which follows it as it moves.
+     * anything joined to it, and only ones with a vehicle part on board (block tag {@code lost_in_the_sky:vehicle_parts}),
+     * not loose physics objects. Found as a block in the middle of the vehicle, which follows it as it moves.
      */
     VEHICLE
 }

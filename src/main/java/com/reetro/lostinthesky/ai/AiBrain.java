@@ -223,7 +223,7 @@ public final class AiBrain implements AiContext {
                 center.z + rz);
         List<WorldRef> found = new ArrayList<>();
         for (SubLevel ship : Sable.HELPER.getAllIntersecting(level(), area)) {
-            if (ship == own || joined.contains(ship) || ship.isRemoved()) {
+            if (ship == own || joined.contains(ship) || ship.isRemoved() || !isVehicle(ship)) {
                 continue;
             }
             BoundingBox3dc bounds = ship.boundingBox();
@@ -243,6 +243,52 @@ public final class AiBrain implements AiContext {
                     : new WorldRef(WorldRef.Kind.BLOCK, null, middle.x(), middle.y(), middle.z(), name));
         }
         return found;
+    }
+
+    /**
+     * Blocks that make a sub-level a vehicle (propellers, burners, wheel mounts, steering wheels, engines, AI
+     * Controllers): data-driven, so modpacks can add other mods' parts. Without one it's just a physics object (a
+     * loose slab of blocks, an assembled rock), which Collision's Vehicle trigger ignores.
+     */
+    public static final net.minecraft.tags.TagKey<net.minecraft.world.level.block.Block> VEHICLE_PARTS = net.minecraft.tags.TagKey
+            .create(net.minecraft.core.registries.Registries.BLOCK, net.minecraft.resources.ResourceLocation
+                    .fromNamespaceAndPath(com.reetro.lostinthesky.LostInTheSky.MODID, "vehicle_parts"));
+    /** How long whether a sub-level is a vehicle is remembered, in game ticks: it only changes when it's built on. */
+    private static final long VEHICLE_CHECK_TICKS = 100;
+    /** Sub-level id -> {game time checked, 1 if a vehicle}. Shared by every controller in the game. */
+    private static final java.util.Map<java.util.UUID, long[]> VEHICLES = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** It has a vehicle part on board (see {@link #VEHICLE_PARTS}). */
+    private boolean isVehicle(SubLevel ship) {
+        long now = level().getGameTime();
+        long[] known = VEHICLES.get(ship.getUniqueId());
+        if (known != null && now - known[0] < VEHICLE_CHECK_TICKS && now >= known[0]) {
+            return known[1] == 1;
+        }
+        boolean vehicle = false;
+        outer:
+        for (var holder : ship.getPlot().getLoadedChunks()) {
+            var chunk = holder.getChunk();
+            if (chunk == null) {
+                continue;
+            }
+            for (var section : chunk.getSections()) {
+                if (!section.hasOnlyAir() && section.maybeHas(state -> state.is(VEHICLE_PARTS))) {
+                    // maybeHas only says the section's palette has one: check it's still placed.
+                    for (int i = 0; i < 4096; i++) {
+                        if (section.getBlockState(i & 15, i >> 8, (i >> 4) & 15).is(VEHICLE_PARTS)) {
+                            vehicle = true;
+                            break outer;
+                        }
+                    }
+                }
+            }
+        }
+        if (VEHICLES.size() > 4096) {
+            VEHICLES.clear();
+        }
+        VEHICLES.put(ship.getUniqueId(), new long[] {now, vehicle ? 1 : 0});
+        return vehicle;
     }
 
     @Override
