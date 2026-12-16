@@ -299,19 +299,58 @@ public final class IslandMath {
         return p.radius() * (1.0 + EDGE_WOBBLE);
     }
 
-    /**
-     * How much an island may hang over one in the layer below: the two are "stacked" (and the upper
-     * one dropped) when their centres are closer than this fraction of their combined reach. 1 would
-     * forbid any overlap at all; 0.7 lets edges overlap by up to 30% but never centre over centre.
-     */
-    public static final double STACK_FACTOR = 0.7;
+    /** Other spots an island tries in its cell when its own overlaps another island (see {@link #moved}). */
+    public static final int PLACE_ATTEMPTS = 8;
+    /** Radius kept on each new attempt: a bit smaller each time, so it fits gaps more easily. */
+    private static final double ATTEMPT_SHRINK = 0.92;
+    /** Grid step in blocks when testing whether two islands' footprints overlap. */
+    private static final int OVERLAP_STEP = 3;
 
-    /** True if island {@code a} sits too directly over island {@code b} (see {@link #STACK_FACTOR}). */
-    public static boolean stacked(Plan a, Plan b) {
+    /**
+     * The island tried at another spot of its own cell, for when its first spot overlaps another
+     * island: attempt 0 is the plan itself, later attempts move the centre to a new spot in the cell
+     * (from the island seed) and shrink the radius by {@link #ATTEMPT_SHRINK} each. The centre stays
+     * in the cell, so the 3x3 cell search still finds it; its shape, heights and rolls stay the same.
+     */
+    public static Plan moved(Plan p, int attempt, int cellSize) {
+        if (attempt == 0) {
+            return p;
+        }
+        long h = mix(p.seed() + 9000 + attempt * 7L);
+        int radius = Math.max(8, (int) Math.round(p.radius() * Math.pow(ATTEMPT_SHRINK, attempt)));
+        int centerX = p.cellX() * cellSize + (int) Math.floor(unit(h) * cellSize);
+        int centerZ = p.cellZ() * cellSize + (int) Math.floor(unit(mix(h + 1)) * cellSize);
+        return new Plan(p.seed(), p.cellX(), p.cellZ(), centerX, centerZ, radius, p.topHeight(), p.depth(),
+                p.yJitterOffset(), p.biomeRoll(), p.shape());
+    }
+
+    /**
+     * True if two islands' footprints overlap seen from above, at any height: some column could
+     * hold blocks of both. Tested on a {@link #OVERLAP_STEP}-block grid over the overlap of their
+     * reach circles, so edges may touch by a few blocks. Columns count as island wherever
+     * {@link #column} isn't null, which is a little wider than the real blocks, so they rarely do.
+     */
+    public static boolean overlaps(Plan a, Plan b) {
         double dx = a.centerX() - b.centerX();
         double dz = a.centerZ() - b.centerZ();
-        double min = (reach(a) + reach(b)) * STACK_FACTOR;
-        return dx * dx + dz * dz < min * min;
+        double ra = reach(a);
+        double rb = reach(b);
+        if (dx * dx + dz * dz >= (ra + rb) * (ra + rb)) {
+            return false;
+        }
+        int x0 = (int) Math.floor(Math.max(a.centerX() - ra, b.centerX() - rb));
+        int x1 = (int) Math.ceil(Math.min(a.centerX() + ra, b.centerX() + rb));
+        int z0 = (int) Math.floor(Math.max(a.centerZ() - ra, b.centerZ() - rb));
+        int z1 = (int) Math.ceil(Math.min(a.centerZ() + ra, b.centerZ() + rb));
+        for (int x = x0; x <= x1; x += OVERLAP_STEP) {
+            for (int z = z0; z <= z1; z += OVERLAP_STEP) {
+                // Heights don't change which columns an island covers, so any centre Y works here.
+                if (column(a, 0, x, z) != null && column(b, 0, x, z) != null) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** True if this island rolled caves (see the layer's {@code cave_chance}). */

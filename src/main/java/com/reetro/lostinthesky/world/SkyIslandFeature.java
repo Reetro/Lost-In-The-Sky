@@ -131,6 +131,14 @@ public class SkyIslandFeature extends Feature<NoneFeatureConfiguration> {
         return placedAny;
     }
 
+    /**
+     * Solid rock a top or filler block needs under it, in the same piece of island, before the next
+     * air or cave. Thin ledges, overhangs, hanging chunks and cave ceilings are then core block all
+     * the way through, so islands are grass, dirt, then stone from top to bottom like normal land,
+     * and nothing shows dirt from below.
+     */
+    private static final int ROCK_UNDER_SURFACE = 2;
+
     /** Block kinds while filling a column. */
     private static final byte OUTSIDE = 0;
     private static final byte ROCK = 1;
@@ -139,7 +147,8 @@ public class SkyIslandFeature extends Feature<NoneFeatureConfiguration> {
     /**
      * Fills one column of an island, top down. Every block with air above it (the top, and any ledge
      * or overhang lower down) gets the biome's top block, then filler, then core; on a mirrored
-     * island those come from the ground under the column instead ({@link #groundProfile}). Caves are
+     * island those come from the ground under the column instead ({@link #groundProfile}). Top and
+     * filler only go where at least {@link #ROCK_UNDER_SURFACE} rock is left under them. Caves are
      * left as air; if the island has a cave biome, the column's cave floors, ceilings and air are
      * recorded in {@code spots} for {@link #decorateCaves}. Under a sky structure's building, the
      * island is filled up to (and cleared above) the building's floor ({@link Foundations}).
@@ -169,46 +178,66 @@ public class SkyIslandFeature extends Feature<NoneFeatureConfiguration> {
         BlockState[] mirror = island.groundBiome() == null ? null : groundProfile(level, x, z, column.bottom);
 
         int bottom = Math.max(column.bottom, minY);
+        if (high < bottom) {
+            return Integer.MIN_VALUE;
+        }
         IslandMath.CaveColumn cave = caves == null ? null : caves.column(x, z);
         boolean recordCaves = cave != null && island.caveBiome() != null;
-        // kinds[y - bottom + 1], with an OUTSIDE pad at both ends, for finding cave floors and ceilings.
-        byte[] kinds = recordCaves ? new byte[high - bottom + 3] : null;
+        // First pass: what each block is. kinds[y - bottom + 1], with an OUTSIDE pad at both ends,
+        // also used for finding cave floors and ceilings.
+        byte[] kinds = new byte[high - bottom + 3];
         boolean topOpen = false;
         boolean first = true;
-        int sinceAir = 0; // solid blocks directly above this one
         for (int y = high; y >= bottom; y--) {
             boolean solid = founded
                     ? !(y > floor && y <= roof) && ((y <= floor && y > top) || column.solid(y))
                     : column.solid(y);
             if (!solid) {
+                continue;
+            }
+            boolean highest = first;
+            first = false;
+            // No caves (not even entrance mouths) in the fill under a building or just below its floor.
+            boolean underBuilding = founded && y > caveTop - IslandMath.CAVE_ROOF;
+            if (y <= maxY && cave != null && !underBuilding && cave.cave(y, caveTop)) {
+                topOpen |= highest;
+                kinds[y - bottom + 1] = CAVE;
+            } else {
+                kinds[y - bottom + 1] = ROCK;
+            }
+        }
+        // rockUnder[i]: rock blocks directly under kinds[i] before the next air or cave.
+        int[] rockUnder = new int[kinds.length];
+        for (int i = 1; i < kinds.length; i++) {
+            rockUnder[i] = kinds[i - 1] == ROCK ? rockUnder[i - 1] + 1 : 0;
+        }
+
+        // Second pass: place blocks, top down.
+        int sinceAir = 0; // solid blocks (rock or cave) directly above this one
+        for (int y = high; y >= bottom; y--) {
+            int k = y - bottom + 1;
+            if (kinds[k] == OUTSIDE) {
                 sinceAir = 0;
                 continue;
             }
             int depthHere = sinceAir++;
-            boolean highest = first;
-            first = false;
             if (y > maxY) {
+                kinds[k] = OUTSIDE; // out of the world: nothing to record either
                 continue;
             }
-            // No caves (not even entrance mouths) in the fill under a building or just below its floor.
-            boolean underBuilding = founded && y > caveTop - IslandMath.CAVE_ROOF;
-            if (cave != null && !underBuilding && cave.cave(y, caveTop)) {
-                topOpen |= highest;
-                if (recordCaves) {
-                    kinds[y - bottom + 1] = CAVE;
-                }
+            if (kinds[k] == CAVE) {
                 continue;
             }
-            if (recordCaves) {
-                kinds[y - bottom + 1] = ROCK;
-            }
+            boolean surfaceLayer = rockUnder[k] >= ROCK_UNDER_SURFACE;
             pos.set(x, y, z);
             // Only fill air: never overwrite mountains, trees or structures already there.
             if (!level.getBlockState(pos).isAir()) {
                 continue;
             }
             BlockState state;
-            if (mirror != null && depthHere < MIRROR_DEPTH && mirror[depthHere] != null) {
+            if (!surfaceLayer) {
+                state = coreState;
+            } else if (mirror != null && depthHere < MIRROR_DEPTH && mirror[depthHere] != null) {
                 state = mirror[depthHere];
             } else {
                 state = depthHere == 0 ? topState : (depthHere <= fillerDepth ? fillerState : coreState);

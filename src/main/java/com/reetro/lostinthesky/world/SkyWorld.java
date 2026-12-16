@@ -68,6 +68,7 @@ public final class SkyWorld {
     private final long seed;
     private final List<CompiledLayer> layers;
     private final Map<Long, Optional<Island>> islandCache = new ConcurrentHashMap<>();
+    private final Map<Long, Optional<Placed>> placedCache = new ConcurrentHashMap<>();
     private final Map<Long, IslandMath.Caves> caveCache = new ConcurrentHashMap<>();
     private volatile boolean warnedNoOverworld;
 
@@ -434,6 +435,7 @@ public final class SkyWorld {
         }
         if (islandCache.size() > CACHE_LIMIT) {
             islandCache.clear();
+            placedCache.clear();
         }
         Optional<Island> resolved = Optional.ofNullable(resolve(layer, cellX, cellZ));
         islandCache.put(key, resolved);
@@ -444,23 +446,19 @@ public final class SkyWorld {
         return ((long) layer.index << 58) ^ (((long) cellX & 0x1FFFFFFFL) << 29) ^ ((long) cellZ & 0x1FFFFFFFL);
     }
 
+    /** Where a cell's island ended up before the check against its own layer (see {@link #placed}). */
+    private record Placed(IslandMath.Plan plan, int base, int centerY) {
+    }
+
     @Nullable
     private Island resolve(CompiledLayer layer, int cellX, int cellZ) {
-        IslandMath.Plan plan = IslandMath.plan(seed, layer.salt, cellX, cellZ, layer.shape);
-        if (plan == null) {
+        Placed placed = placed(layer, cellX, cellZ);
+        if (placed == null || overlapsEarlierNeighbour(layer, placed.plan)) {
             return null;
         }
-        int base = switch (layer.def.anchor()) {
-            case SURFACE -> terrainHeight(plan.centerX(), plan.centerZ());
-            case SEA_LEVEL -> seaLevel();
-        };
-        int centerY = base + layer.def.offset() + plan.yJitterOffset();
-        if (centerY > layer.def.maxY()) {
-            return null;
-        }
-        if (overlapsLowerIsland(layer, plan)) {
-            return null;
-        }
+        IslandMath.Plan plan = placed.plan;
+        int base = placed.base;
+        int centerY = placed.centerY;
 
         CompiledBiome biome = null;
         if (layer.totalWeight > 0) {
@@ -509,29 +507,80 @@ public final class SkyWorld {
     }
 
     /**
-     * Islands never sit directly over the layer below: if this island would sit too squarely over an
-     * island in the next layer down ({@link IslandMath#STACK_FACTOR}: edges may overlap, centres may
-     * not), that one wins and this one is dropped. Only the layer directly
-     * below is checked (checking every lower layer left the final layer ~94% empty). Lower layers
-     * only, so the recursion through {@link #island} always ends at the bottom layer and the result
-     * is deterministic.
+     * Step one of placing a cell's island: no island is ever over or under another. The island
+     * tries its own spot, then up to {@link IslandMath#PLACE_ATTEMPTS} - 1 others in its cell, each a
+     * bit smaller ({@link IslandMath#moved}), and keeps the first whose footprint overlaps no island
+     * in any lower layer and whose height is under the layer's {@code max_y}. Null if none fits.
+     * Only lower layers, so the recursion through {@link #island} ends at the bottom layer.
+     * Cached like islands.
      */
-    private boolean overlapsLowerIsland(CompiledLayer layer, IslandMath.Plan plan) {
-        if (layer.index == 0) {
-            return false;
+    @Nullable
+    private Placed placed(CompiledLayer layer, int cellX, int cellZ) {
+        long key = islandKey(layer, cellX, cellZ);
+        Optional<Placed> cached = placedCache.get(key);
+        if (cached != null) {
+            return cached.orElse(null);
         }
-        CompiledLayer lower = layers.get(layer.index - 1);
-        int cs = lower.def.cellSize();
-        int lowerMaxR = Math.min(lower.shape.maxRadius(), lower.shape.safeMaxRadius());
-        int range = (int) Math.ceil(IslandMath.reach(plan) + lowerMaxR * (1.0 + IslandMath.EDGE_WOBBLE));
-        int minCellX = Math.floorDiv(plan.centerX() - range, cs);
-        int maxCellX = Math.floorDiv(plan.centerX() + range, cs);
-        int minCellZ = Math.floorDiv(plan.centerZ() - range, cs);
-        int maxCellZ = Math.floorDiv(plan.centerZ() + range, cs);
-        for (int cx = minCellX; cx <= maxCellX; cx++) {
-            for (int cz = minCellZ; cz <= maxCellZ; cz++) {
-                Island other = island(lower, cx, cz);
-                if (other != null && IslandMath.stacked(plan, other.plan)) {
+        Placed result = null;
+        IslandMath.Plan first = IslandMath.plan(seed, layer.salt, cellX, cellZ, layer.shape);
+        if (first != null) {
+            for (int attempt = 0; attempt < IslandMath.PLACE_ATTEMPTS && result == null; attempt++) {
+                IslandMath.Plan plan = IslandMath.moved(first, attempt, layer.def.cellSize());
+                if (overlapsLowerLayers(layer, plan)) {
+                    continue;
+                }
+                int base = switch (layer.def.anchor()) {
+                    case SURFACE -> terrainHeight(plan.centerX(), plan.centerZ());
+                    case SEA_LEVEL -> seaLevel();
+                };
+                int centerY = base + layer.def.offset() + plan.yJitterOffset();
+                if (centerY <= layer.def.maxY()) {
+                    result = new Placed(plan, base, centerY);
+                }
+            }
+        }
+        placedCache.put(key, Optional.ofNullable(result));
+        return result;
+    }
+
+    /** True if the island's footprint overlaps any island in any lower layer. */
+    private boolean overlapsLowerLayers(CompiledLayer layer, IslandMath.Plan plan) {
+        for (int i = 0; i < layer.index; i++) {
+            CompiledLayer lower = layers.get(i);
+            int cs = lower.def.cellSize();
+            int lowerMaxR = Math.min(lower.shape.maxRadius(), lower.shape.safeMaxRadius());
+            int range = (int) Math.ceil(IslandMath.reach(plan) + lowerMaxR * (1.0 + IslandMath.EDGE_WOBBLE));
+            int minCellX = Math.floorDiv(plan.centerX() - range, cs);
+            int maxCellX = Math.floorDiv(plan.centerX() + range, cs);
+            int minCellZ = Math.floorDiv(plan.centerZ() - range, cs);
+            int maxCellZ = Math.floorDiv(plan.centerZ() + range, cs);
+            for (int cx = minCellX; cx <= maxCellX; cx++) {
+                for (int cz = minCellZ; cz <= maxCellZ; cz++) {
+                    Island other = island(lower, cx, cz);
+                    if (other != null && IslandMath.overlaps(plan, other.plan)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Step two: within one layer, an island whose footprint overlaps the placed island of an earlier
+     * cell (west first, then north) is dropped. Compared with the neighbour's {@link #placed} spot,
+     * not its final result, so this never recurses along the layer; that can drop an island whose
+     * neighbour was itself dropped, which is rare. Islands reach less than a cell from their centre
+     * and centres stay in their own cell, so only the cells two around can touch it.
+     */
+    private boolean overlapsEarlierNeighbour(CompiledLayer layer, IslandMath.Plan plan) {
+        for (int ox = -2; ox <= 0; ox++) {
+            for (int oz = -2; oz <= 2; oz++) {
+                if (ox == 0 && oz >= 0) {
+                    continue;
+                }
+                Placed other = placed(layer, plan.cellX() + ox, plan.cellZ() + oz);
+                if (other != null && IslandMath.overlaps(plan, other.plan)) {
                     return true;
                 }
             }
