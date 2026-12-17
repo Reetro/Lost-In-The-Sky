@@ -74,6 +74,9 @@ final class NodePanel {
     @Nullable
     private NodeEntry pressed;
     private boolean dragging;
+    /** The node row under the mouse while drawing, for its tooltip. */
+    @Nullable
+    private NodeEntry hovered;
     private double pressX;
     private double pressY;
     private double mouseX;
@@ -175,8 +178,12 @@ final class NodePanel {
             graphics.drawString(font, Component.translatable("gui.lost_in_the_sky.graph.nothing_found"), left + PADDING + 3,
                     listTop() + 2, DIM_TEXT, false);
         }
+        hovered = null;
         list.render(graphics, mouseX, mouseY, (index, x, y, rowRight, hovered) -> {
             Row row = rows.get(index);
+            if (hovered && row.node() != null) {
+                this.hovered = row.node();
+            }
             boolean heading = row.node() == null;
             if (hovered && !(heading && searching())) {
                 graphics.fill(x, y, rowRight, y + ROW, HOVER);
@@ -190,6 +197,23 @@ final class NodePanel {
             graphics.drawString(font, row.node().title(), x + PADDING + 18, y + 2, TEXT, false);
         });
     }
+
+    /** What the node under the mouse does, beside it. Drawn over everything else, but not while dragging one out. */
+    void renderTooltip(GuiGraphics graphics, int mouseX, int mouseY) {
+        if (hovered == null || dragging) {
+            return;
+        }
+        Component description = hovered.event() != null
+                ? Component.translatable("gui.lost_in_the_sky.graph.call_event_tooltip", hovered.title().substring("Call ".length()))
+                : NodeText.description(hovered.type().type());
+        java.util.List<net.minecraft.util.FormattedCharSequence> lines = new java.util.ArrayList<>();
+        lines.add(Component.literal(hovered.title()).withStyle(net.minecraft.ChatFormatting.BOLD).getVisualOrderText());
+        lines.addAll(font.split(description, TOOLTIP_WIDTH));
+        graphics.renderTooltip(font, lines, mouseX, mouseY);
+    }
+
+    /** How wide a node's tooltip gets before it wraps, in pixels. */
+    private static final int TOOLTIP_WIDTH = 220;
 
     /** The node being dragged out, under the mouse. Drawn over everything else. */
     void renderDrag(GuiGraphics graphics) {

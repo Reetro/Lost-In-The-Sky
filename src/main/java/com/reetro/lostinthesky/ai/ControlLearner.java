@@ -22,6 +22,14 @@ final class ControlLearner {
     private static final double SHOWN = 1.6;
     /** Filling a balloon takes a while. */
     private static final double LONG_TRY = 20.0;
+    /**
+     * In the air, what a redstone control must change by to count: speed in blocks/s (turning: 0.3 x that in rad/s).
+     * Small, since there's no ground to rock it: Justin's keys declutched one propeller each on a ship that only
+     * drifted at 0.5 blocks/s, and slowed and turned it too little for the ground's 0.4 (learned as doing nothing).
+     */
+    private static final double NOTICED_IN_AIR = 0.12;
+    /** On the ground: rocking dies down, something the control works doesn't. */
+    private static final double NOTICED_ON_GROUND = 0.4;
     /** Blocks risen while redstone is on that count as lift, however slowly (a balloon that only just lifts the vehicle). */
     private static final double ROSE = 0.5;
     private static final double RUN_UP = 4.0;
@@ -165,7 +173,7 @@ final class ControlLearner {
                 if (control.min == 0.0 && pass != Pass.MOVING) {
                     tryLong(motion, control, controls, pilot);
                 } else if (time >= TRY) {
-                    finish(motion, control, controls, pilot);
+                    finish(motion, control, controls, pilot, 0.0);
                 }
             }
         }
@@ -230,10 +238,13 @@ final class ControlLearner {
             jolts++;
             control.value = 0.0;
             begin();
-        } else if (time >= LONG_TRY || time >= TRY && shoved(change(motion), 3.0) || pilot.canFly() && time >= TRY * 2.0) {
-            // Rocking or drifting dies down; something this works doesn't.
-            if (shoved(change(motion), 0.4)) {
-                finish(motion, control, controls, pilot);
+        } else if (time >= LONG_TRY || time >= TRY && shoved(change(motion), 3.0) || pilot.canFly() && time >= TRY * 3.0) {
+            // Rocking or drifting dies down; something this works doesn't. In the air nothing rocks it, so smaller
+            // changes count there: a control may only take some push away (a clutch on a propeller), slowly.
+            boolean airborne = pilot.canFly() && !motion.onGround;
+            double noticed = airborne ? NOTICED_IN_AIR : NOTICED_ON_GROUND;
+            if (shoved(change(motion), noticed)) {
+                finish(motion, control, controls, pilot, noticed);
             } else {
                 control.learned = true;
                 advance(controls, pilot);
@@ -245,7 +256,11 @@ final class ControlLearner {
         return Math.hypot(change[0], change[2]) > speed || Math.abs(change[Motion.YAW]) > speed * 0.3;
     }
 
-    private void finish(Motion motion, Control control, List<Control> controls, Pilot pilot) {
+    /**
+     * @param noticed for a long test: an axis whose speed changed by more than this all told (turning: 0.3 x it) counts,
+     *                even if spread over the whole test it averages less than the noise (0 for none)
+     */
+    private void finish(Motion motion, Control control, List<Control> controls, Pilot pilot, double noticed) {
         double[] late = change(motion);
         double[] found = new double[Motion.AXES];
         double biggest = 0.0;
@@ -255,7 +270,8 @@ final class ControlLearner {
             double noise = NOISE[a] * (pass == Pass.MOVING ? 3.0 : 1.0);
             double soon = reading[a] / READ;
             // It may have swung right round by the end, so the early reading is the one to trust if there is one.
-            if (counts && (Math.abs(soon) > noise * 2.0 || Math.abs(late[a]) / time > noise)) {
+            boolean changed = noticed > 0.0 && Math.abs(late[a]) > (a == Motion.YAW ? noticed * 0.3 : noticed);
+            if (counts && (Math.abs(soon) > noise * 2.0 || Math.abs(late[a]) / time > noise || changed)) {
                 found[a] = (Math.abs(soon) > noise ? soon : late[a] / time) / control.value;
                 biggest = a == Motion.YAW ? biggest : Math.max(biggest, Math.abs(found[a]));
             }

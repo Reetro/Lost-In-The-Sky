@@ -25,6 +25,11 @@ final class Pilot {
     static final double MAX_SPEED = 5.0;
     private static final double MAX_CLIMB = 4.0;
     private static final double MAX_TURN = 0.8;
+    /**
+     * Learned turning (rad/s each second) weaker than this doesn't count as turning. Low: a declutched propeller on a
+     * heavy balloon ship turns it slowly, but it does turn (2026-12-16).
+     */
+    private static final double MIN_TURN = 0.002;
     /** Share of an axis' acceleration a vehicle needs both ways before it counts as able to move along it. */
     private static final double[] GAIN = {0.6, 0.6, 0.6, 2.0};
     private static final double[] LIMIT = {3.0, 1.5, 3.0, 2.0};
@@ -117,7 +122,7 @@ final class Pilot {
         steersByBrakes = !turns(controls, false) && turns(controls, true);
         turnsStill = false;
         for (Control c : controls) {
-            turnsStill |= use(c) && Math.abs(c.effect[Motion.YAW]) > 0.005 && c.learnedSpeed == 0.0;
+            turnsStill |= use(c) && Math.abs(c.effect[Motion.YAW]) > MIN_TURN && c.learnedSpeed == 0.0;
         }
         double xx = 0.0, xz = 0.0, zz = 0.0, up = 0.0;
         for (Control c : controls) {
@@ -179,7 +184,7 @@ final class Pilot {
                 right += Math.max(-c.effect[Motion.YAW], -c.min * c.effect[Motion.YAW]);
             }
         }
-        return left > 0.005 && right > 0.005;
+        return left > MIN_TURN && right > MIN_TURN;
     }
 
     private boolean use(Control c) {
@@ -266,7 +271,7 @@ final class Pilot {
             boolean turnsOnlyMoving = false;
             boolean turnsStill = false;
             for (Control c : controls) {
-                if (use(c) && Math.abs(c.effect[Motion.YAW]) > 0.005) {
+                if (use(c) && Math.abs(c.effect[Motion.YAW]) > MIN_TURN) {
                     turnsOnlyMoving |= c.learnedSpeed != 0.0;
                     turnsStill |= c.learnedSpeed == 0.0;
                 }

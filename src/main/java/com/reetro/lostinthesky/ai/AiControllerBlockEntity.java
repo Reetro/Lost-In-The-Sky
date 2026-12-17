@@ -42,6 +42,8 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
     // Menu button ids (see AiControllerMenu#clickMenuButton).
     public static final int BUTTON_ON_OFF = 0;
     public static final int BUTTON_FRONT = 1;
+    /** Forgets what its controls do, so it tests them again (as {@code /shipai relearn}). */
+    public static final int BUTTON_RELEARN = 2;
 
     /** However slowly its shaft turns. Any slower and it would hardly get anywhere. */
     private static final double MIN_TOP_SPEED = 0.5;
@@ -136,6 +138,11 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
         return vehicle.toggleLink(pos);
     }
 
+    /** A Linked Typewriter with no keys bound yet, so nothing to link. */
+    public boolean isTypewriterWithoutKeys(BlockPos pos) {
+        return level != null && Typewriters.isTypewriter(level.getBlockState(pos)) && Typewriters.keys(level, pos).isEmpty();
+    }
+
     // ---------------------------------------------------------------- the graph
 
     /** Its graph as {@link GraphFormat} bytes, empty if it has none. */
@@ -188,6 +195,10 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
                 brain.setEnabled(!brain.isOn());
             }
             case BUTTON_FRONT -> vehicle.flipFront();
+            case BUTTON_RELEARN -> {
+                vehicle.forgetControls();
+                sendData();
+            }
             default -> {
                 return;
             }

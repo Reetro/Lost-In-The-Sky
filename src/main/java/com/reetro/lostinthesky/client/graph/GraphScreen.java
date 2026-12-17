@@ -186,6 +186,11 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
                 () -> click(AiControllerBlockEntity.BUTTON_FRONT));
         frontButton.setTooltip(net.minecraft.client.gui.components.Tooltip.create(
                 Component.translatable("gui.lost_in_the_sky.graph.front.tooltip")));
+        Component relearn = Component.translatable("gui.lost_in_the_sky.graph.relearn");
+        x -= BUTTON_GAP + buttonWidth(relearn);
+        addButton(relearn, x, buttonWidth(relearn), () -> click(AiControllerBlockEntity.BUTTON_RELEARN))
+                .setTooltip(net.minecraft.client.gui.components.Tooltip.create(
+                        Component.translatable("gui.lost_in_the_sky.graph.relearn.tooltip")));
         x -= BUTTON_GAP + buttonWidth(center);
         addButton(center, x, buttonWidth(center), canvas.camera::reset);
         updateButtons();
@@ -629,6 +634,9 @@ public class GraphScreen extends Screen implements MenuAccess<AiControllerMenu> 
         super.render(graphics, open ? -1 : mouseX, open ? -1 : mouseY, partialTick);
         variables.renderDrag(graphics);
         nodes.renderDrag(graphics);
+        if (!open) {
+            nodes.renderTooltip(graphics, mouseX, mouseY);
+        }
         if (open) {
             popup.render(graphics, font, mouseX, mouseY, partialTick);
         }

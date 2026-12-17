@@ -71,6 +71,7 @@ neoForge {
 configurations {
     runtimeClasspath.extendsFrom localRuntime
     sableJar { transitive = false }
+    aeronauticsJar { transitive = false }
 }
 
 // Sable's math/API types (Pose3d etc.) live in a jar nested inside Sable (sable-companion).
@@ -82,6 +83,16 @@ var extractSableCompanion = tasks.register("extractSableCompanion", Sync) {
     }
     includeEmptyDirs = false
     into layout.buildDirectory.dir("sable-companion")
+}
+
+// Simulated (Aeronautics' base mod: the linked typewriter, steering wheel...) is nested inside the Aeronautics jar too.
+var extractSimulated = tasks.register("extractSimulated", Sync) {
+    from({ zipTree(configurations.aeronauticsJar.singleFile) }) {
+        include 'META-INF/jarjar/*simulated*.jar'
+        eachFile { path = name }
+    }
+    includeEmptyDirs = false
+    into layout.buildDirectory.dir("simulated")
 }
 
 dependencies {
@@ -97,6 +108,8 @@ dependencies {
     sableJar("maven.modrinth:sable:${sable_version}")
     compileOnly(files(extractSableCompanion).asFileTree)
     implementation("maven.modrinth:create-aeronautics:${aeronautics_version}") { transitive = false }
+    aeronauticsJar("maven.modrinth:create-aeronautics:${aeronautics_version}")
+    compileOnly(files(extractSimulated).asFileTree)
 
     // Create Big Cannons, and Ritchie's Projectile Library which it requires (both from CurseForge).
     implementation("curse.maven:create-big-cannons-646668:${cbc_file_id}") { transitive = false }

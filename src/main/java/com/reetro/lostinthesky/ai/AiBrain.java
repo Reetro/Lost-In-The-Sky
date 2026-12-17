@@ -324,7 +324,7 @@ public final class AiBrain implements AiContext {
         Aim aim = vehicle.align(cannon, target, tolerance);
         lastDrive = String.format(java.util.Locale.ROOT, ", turning %s to face %.0f %.0f %.0f: %s",
                 cannon == 0 ? "its cannon side (or front)" : "cannon " + cannon, target.x(), target.y(), target.z(),
-                describe(aim));
+                aim == Aim.FAILED ? "can't: " + vehicle.alignProblem() : describe(aim));
         return aim;
     }
 

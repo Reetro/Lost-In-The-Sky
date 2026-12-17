@@ -58,9 +58,12 @@ In `src/main/resources/assets/lost_in_the_sky/lang/en_us.json`:
 ```json
   "node.lost_in_the_sky.wait": "Wait",
   "node.lost_in_the_sky.wait.text": "Holds still for 5 seconds",
+  "node.lost_in_the_sky.wait.description": "Holds still for Seconds, then succeeds.",
 ```
 
-The first is its title, the second the line under it. Another mod's node is `node.theirmod.wait`.
+The first is its title, the second the line under it, the third the tooltip shown when the mouse is over it in the Nodes
+panel: what it does, when it succeeds or fails, and what its ports mean (without one, the tooltip shows the `.text` line).
+Another mod's node is `node.theirmod.wait`.
 
 That's all. Run `./gradlew runClient`, right-click an AI Controller on a ship, and find it in the **Nodes** panel on
 the left of the editor: open **Tasks** or type part of its name in the search box, then drag it onto the canvas (or click

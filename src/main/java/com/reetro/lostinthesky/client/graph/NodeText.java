@@ -24,6 +24,15 @@ final class NodeText {
         return Component.translatable(key(type) + ".text");
     }
 
+    /**
+     * What the node does, for the Nodes panel's tooltip: {@code node.<mod>.<type>.description}, or its one-line
+     * {@code .text} if there isn't one (nodes from other mods may not have it).
+     */
+    static Component description(String type) {
+        String description = key(type) + ".description";
+        return net.minecraft.locale.Language.getInstance().has(description) ? Component.translatable(description) : text(type);
+    }
+
     /** {@code node.<mod>.<type>.port.<id>} */
     static Component port(String type, String port) {
         return Component.translatable(key(type) + ".port." + port);

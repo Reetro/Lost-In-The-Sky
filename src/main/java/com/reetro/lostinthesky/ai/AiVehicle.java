@@ -49,7 +49,24 @@ final class AiVehicle {
 
     private final AiControllerBlockEntity controller;
     /** By where they are (plot coordinates, so they move with the vehicle). */
-    private final Map<BlockPos, Control> controls = new LinkedHashMap<>();
+    private final Map<Link, Control> controls = new LinkedHashMap<>();
+
+    /** No key: a control that's a whole block (an emitter or a speed controller). */
+    static final int NO_KEY = -1;
+
+    /**
+     * What a control is: a block, or one key on a Linked Typewriter (its key code; a typewriter gives one control per
+     * bound key). Plot positions, so they move with the vehicle.
+     */
+    record Link(BlockPos pos, int key) {
+        Link {
+            pos = pos.immutable();
+        }
+
+        boolean isKey() {
+            return key != NO_KEY;
+        }
+    }
     /**
      * Linked cannon mounts (Create Big Cannons; plot positions) and their numbers, which Fire nodes use. Not controls,
      * so never tried out or driven, only fired.
@@ -172,9 +189,12 @@ final class AiVehicle {
                 motion.speed[0], motion.speed[1], motion.speed[2], motion.speed[Motion.YAW]));
         guns.forEach((pos, number) -> lines.add("cannon " + number + " at " + pos.subtract(controller.getBlockPos()).toShortString()
                 + ": " + (level() == null ? "?" : CannonFiring.describe(level(), pos))));
-        controls.forEach((pos, c) -> lines.add(String.format(java.util.Locale.ROOT,
+        controls.forEach((link, c) -> lines.add(String.format(java.util.Locale.ROOT,
                 "%s %s: value %.2f actual %.2f | %s%s | effect (%.1f, up %.1f, %.1f, turn %.2f)%s lag %.1f",
-                c.min < 0.0 ? "shaft" : "redstone", pos.subtract(controller.getBlockPos()).toShortString(), c.value, c.actual,
+                link.isKey() ? "typewriter key " + Typewriters.name(link.key())
+                        + (level() != null && Typewriters.isDown(level(), link.pos(), link.key()) ? " (down)" : " (up)")
+                        : c.min < 0.0 ? "shaft" : "redstone",
+                link.pos().subtract(controller.getBlockPos()).toShortString(), c.value, c.actual,
                 c.learned ? "known" : "unknown", c.brakes() ? ", brakes" : "", c.effect[0], c.effect[1], c.effect[2], c.effect[3],
                 c.learnedSpeed != 0.0 ? String.format(java.util.Locale.ROOT, " on the move at %.1f", c.learnedSpeed) : "", c.lag)));
         return lines;
@@ -199,9 +219,18 @@ final class AiVehicle {
 
     /** Everything linked: controls and cannons. */
     List<BlockPos> links() {
-        List<BlockPos> all = new ArrayList<>(controls.keySet());
+        List<BlockPos> all = new ArrayList<>(controlBlocks());
         all.addAll(guns.keySet());
         return all;
+    }
+
+    /** The blocks its controls are on, each once (a typewriter has a control per key). */
+    private java.util.Set<BlockPos> controlBlocks() {
+        java.util.Set<BlockPos> blocks = new java.util.LinkedHashSet<>();
+        for (Link link : controls.keySet()) {
+            blocks.add(link.pos());
+        }
+        return blocks;
     }
 
     /** How many controls (not cannons) are linked. */
@@ -211,7 +240,7 @@ final class AiVehicle {
 
     /** Debugging: has {@link BlockLossWatch} log anything that removes the controller, its links or what touches them. */
     void watchBlocks(Level level) {
-        java.util.List<BlockPos> positions = new java.util.ArrayList<>(controls.keySet());
+        java.util.List<BlockPos> positions = new java.util.ArrayList<>(controlBlocks());
         positions.addAll(guns.keySet());
         positions.add(controller.getBlockPos());
         BlockLossWatch.watch(level, this, positions);
@@ -281,12 +310,21 @@ final class AiVehicle {
         return all ? AiContext.Aim.AIMED : AiContext.Aim.TURNING;
     }
 
+    /** Why Align last failed, for {@code /shipai}. */
+    private String alignProblem = "";
+
+    String alignProblem() {
+        return alignProblem;
+    }
+
     /** See {@link com.reetro.lostinthesky.ai.graph.AiContext#align}. */
     AiContext.Aim align(int cannon, Vector3dc target, double tolerance) {
         Level level = level();
         if (level == null || !active || !pilot.canTurnOnTheSpot()) {
+            alignProblem = "nothing it controls turns it standing still";
             return AiContext.Aim.FAILED;
         }
+        alignProblem = "no such cannon, or none assembled";
         double gunX;
         double gunZ;
         Vector3d from;
@@ -407,7 +445,7 @@ final class AiVehicle {
         }
         var block = level().getBlockState(pos).getBlock();
         return block instanceof AiRedstoneEmitterBlock || block instanceof AiSpeedControllerBlock
-                || CannonFiring.isMount(level().getBlockState(pos));
+                || CannonFiring.isMount(level().getBlockState(pos)) || Typewriters.isTypewriter(level().getBlockState(pos));
     }
 
     /** Blocks on this vehicle that can be linked. */
@@ -422,7 +460,8 @@ final class AiVehicle {
             for (int index = 0; index < chunk.getSectionsCount(); index++) {
                 LevelChunkSection section = chunk.getSection(index);
                 if (section.hasOnlyAir() || !section.maybeHas(state -> state.getBlock() instanceof AiRedstoneEmitterBlock
-                        || state.getBlock() instanceof AiSpeedControllerBlock || CannonFiring.isMount(state))) {
+                        || state.getBlock() instanceof AiSpeedControllerBlock || CannonFiring.isMount(state)
+                        || Typewriters.isTypewriter(state))) {
                     continue;
                 }
                 int bottom = chunk.getSectionYFromSectionIndex(index) << 4;
@@ -473,18 +512,69 @@ final class AiVehicle {
             return true;
         }
         boolean linked = false;
-        if (controls.containsKey(pos)) {
-            output(pos, 0.0);
-            controls.remove(pos);
+        if (level() != null && Typewriters.isTypewriter(level().getBlockState(pos))) {
+            // A typewriter: every key bound on it is a control, linked and unlinked together.
+            if (controls.keySet().removeIf(link -> {
+                if (link.pos().equals(pos)) {
+                    output(link, 0.0);
+                    return true;
+                }
+                return false;
+            })) {
+                linksChanged();
+                return false;
+            }
+            List<Integer> keys = Typewriters.keys(level(), pos);
+            if (keys.isEmpty() || controls.size() + keys.size() > MAX_LINKS) {
+                return false;
+            }
+            for (int key : keys) {
+                controls.put(new Link(pos, key), new Control(0.0));
+            }
+            linksChanged();
+            return true;
+        }
+        Link block = new Link(pos, NO_KEY);
+        if (controls.containsKey(block)) {
+            output(block, 0.0);
+            controls.remove(block);
         } else if (controls.size() < MAX_LINKS) {
             boolean shaft = level() != null && level().getBlockEntity(pos) instanceof AiSpeedControllerBlockEntity;
-            controls.put(pos.immutable(), new Control(shaft ? -1.0 : 0.0));
+            controls.put(block, new Control(shaft ? -1.0 : 0.0));
             linked = true;
         } else {
             return false;
         }
         linksChanged();
         return linked;
+    }
+
+    /**
+     * Keys bound on a linked typewriter after it was linked become controls too (Justin's W and S weren't: only the keys
+     * bound when it was linked were taken). Keys unbound are dropped by the check in {@link #update}. True if any were
+     * added, so it tests its controls again.
+     */
+    private boolean syncTypewriters(ServerLevel level) {
+        java.util.Set<BlockPos> typewriters = new java.util.LinkedHashSet<>();
+        for (Link link : controls.keySet()) {
+            if (link.isKey()) {
+                typewriters.add(link.pos());
+            }
+        }
+        boolean added = false;
+        for (BlockPos pos : typewriters) {
+            if (!level.isLoaded(pos)) {
+                continue;
+            }
+            for (int key : Typewriters.keys(level, pos)) {
+                Link link = new Link(pos, key);
+                if (!controls.containsKey(link) && controls.size() < MAX_LINKS) {
+                    controls.put(link, new Control(0.0));
+                    added = true;
+                }
+            }
+        }
+        return added;
     }
 
     /** The lowest number no linked cannon has, from 1. */
@@ -507,8 +597,13 @@ final class AiVehicle {
     /** Call first every tick. */
     void update(ServerLevel level) {
         // Off a ship it may still be being built, controller first.
-        if (isOnShip() && level.getGameTime() % 20 == 0 && controls.keySet().removeIf(pos -> level.isLoaded(pos)
-                && (!isControl(pos) || isGun(pos)))) {
+        if (isOnShip() && level.getGameTime() % 20 == 0 && controls.keySet().removeIf(link -> level.isLoaded(link.pos())
+                && (!isControl(link.pos()) || isGun(link.pos())
+                || link.isKey() != Typewriters.isTypewriter(level.getBlockState(link.pos()))
+                || link.isKey() && !Typewriters.hasKey(level, link.pos(), link.key())))) {
+            linksChanged();
+        }
+        if (isOnShip() && level.getGameTime() % 20 == 0 && syncTypewriters(level)) {
             linksChanged();
         }
         if (isOnShip() && level.getGameTime() % 20 == 0 && guns.keySet().removeIf(pos -> level.isLoaded(pos) && !isGun(pos))) {
@@ -595,7 +690,7 @@ final class AiVehicle {
     /** Call last every tick: passes what it decided on to the controls. */
     void output(ServerLevel level) {
         if (active && level.getGameTime() % OUTPUT_TICKS == 0) {
-            controls.forEach((pos, control) -> output(pos, control.min < 0.0 ? control.value : control.power() / 15.0));
+            controls.forEach((link, control) -> output(link, control.min < 0.0 ? control.value : control.power() / 15.0));
             outputsOn = true;
         }
     }
@@ -665,7 +760,7 @@ final class AiVehicle {
     /** Sets all its controls to zero, now. */
     void allOff() {
         outputsOn = false;
-        controls.keySet().forEach(pos -> output(pos, 0.0));
+        controls.keySet().forEach(link -> output(link, 0.0));
     }
 
     // ---------------------------------------------------------------- learning
@@ -744,11 +839,18 @@ final class AiVehicle {
         }
     }
 
-    /** Sets a control's block. Returns what it was really set to (a speed controller may refuse to switch yet). */
-    private double output(BlockPos pos, double value) {
+    /**
+     * Sets a control. Returns what it was really set to (a speed controller may refuse to switch yet; a typewriter key is
+     * only down or up, down from half way).
+     */
+    private double output(Link link, double value) {
+        BlockPos pos = link.pos();
         Level level = level();
         if (level == null || !level.isLoaded(pos)) {
             return Double.NaN;
+        }
+        if (link.isKey()) {
+            return Typewriters.set(level, pos, link.key(), value >= 0.5) ? 1.0 : 0.0;
         }
         if (level.getBlockEntity(pos) instanceof AiSpeedControllerBlockEntity speed) {
             if (value == 0.0) {
@@ -795,9 +897,12 @@ final class AiVehicle {
         tag.putInt("links_facing", facing().get2DDataValue());
         tag.putBoolean("front_flipped", frontFlipped);
         ListTag list = new ListTag();
-        controls.forEach((pos, control) -> {
+        controls.forEach((link, control) -> {
             CompoundTag entry = new CompoundTag();
-            entry.putLong("offset", pos.subtract(origin).asLong());
+            entry.putLong("offset", link.pos().subtract(origin).asLong());
+            if (link.isKey()) {
+                entry.putInt("key", link.key());
+            }
             entry.putDouble("min", control.min);
             // Sent to clients too: Create's Schematic and Quill saves ships from the client's copy, and a ship saved
             // with what it learned doesn't test its controls again when it's placed or spawned.
@@ -859,7 +964,7 @@ final class AiVehicle {
             // "pos" is from before links were saved relative to the controller.
             BlockPos pos = entry.contains("offset")
                     ? origin.offset(BlockPos.of(entry.getLong("offset")).rotate(rotation)) : BlockPos.of(entry.getLong("pos"));
-            controls.put(pos, control);
+            controls.put(new Link(pos, entry.contains("key") ? entry.getInt("key") : NO_KEY), control);
         }
         guns.clear();
         ListTag gunList = tag.getList("cannons", Tag.TAG_COMPOUND);

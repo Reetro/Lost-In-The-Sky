@@ -99,6 +99,9 @@ public final class AiLinking {
                 boolean empty = linked && !CannonFiring.hasCannon(player.level(), target);
                 player.displayClientMessage(Component.translatable("message.lost_in_the_sky.ai_controller."
                         + (empty ? "linked_cannon_empty" : linked ? "linked_cannon" : "unlinked_cannon"), cannon), true);
+            } else if (!linked && !wasLinked && controller.isTypewriterWithoutKeys(target)) {
+                player.displayClientMessage(Component.translatable(
+                        "message.lost_in_the_sky.ai_controller.typewriter_no_keys"), true);
             } else {
                 player.displayClientMessage(Component.translatable("message.lost_in_the_sky.ai_controller."
                         + (linked ? "linked" : wasLinked ? "unlinked" : "full"), controller.links().size()), true);
