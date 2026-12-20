@@ -1,0 +1,11 @@
+{
+  "neoforge:conditions": [{"type": "neoforge:mod_loaded", "modid": "terralith"}],
+  "layer": "lost_in_the_sky:lower",
+  "biome": "terralith:cave/infested_caves",
+  "weight": 1,
+  "decorations": [
+    {"placed_feature": "terralith:cave/infested/hanging_cobwebs", "placement": "ceiling", "tries": 60},
+    {"placed_feature": "terralith:cave/infested/cobble_vein", "placement": "air", "tries": 60},
+    {"placed_feature": "terralith:cave/infested/dungeon_extra", "placement": "floor", "tries": 1, "chance": 0.5}
+  ]
+}

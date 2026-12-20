@@ -114,6 +114,12 @@ dependencies {
     // Create Big Cannons, and Ritchie's Projectile Library which it requires (both from CurseForge).
     implementation("curse.maven:create-big-cannons-646668:${cbc_file_id}") { transitive = false }
     implementation("curse.maven:ritchies-projectile-library-1279407:${rpl_file_id}") { transitive = false }
+
+    // For testing in runClient/runServer: Tectonic (not a dependency) and Terralith (optional: adds its cave biomes to
+    // cave islands), which needs Lithostitched.
+    runtimeOnly("curse.maven:tectonic-686836:${tectonic_file_id}") { transitive = false }
+    runtimeOnly("curse.maven:terralith-513688:${terralith_file_id}") { transitive = false }
+    runtimeOnly("curse.maven:lithostitched-936015:${lithostitched_file_id}") { transitive = false }
 }
 
 var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {

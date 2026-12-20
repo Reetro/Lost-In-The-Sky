@@ -64,3 +64,12 @@ config="${mod_id}.mixins.json"
     versionRange="[5.11.7,)"
     ordering="AFTER"
     side="BOTH"
+
+# Optional: with Terralith installed, cave islands also get Terralith's cave biomes
+# (data/lost_in_the_sky/lost_in_the_sky/sky_cave_biome/terralith_*.json, loaded only when it's present).
+[[dependencies.${mod_id}]]
+    modId="terralith"
+    type="optional"
+    versionRange="[2.6.2,)"
+    ordering="AFTER"
+    side="BOTH"

@@ -1,0 +1,14 @@
+{
+  "neoforge:conditions": [{"type": "neoforge:mod_loaded", "modid": "terralith"}],
+  "layer": "lost_in_the_sky:lower",
+  "biome": "terralith:cave/underground_jungle",
+  "weight": 1,
+  "decorations": [
+    {"placed_feature": "terralith:cave/fuck_art_just_need_performance/split/diorite", "placement": "air", "tries": 8},
+    {"placed_feature": "terralith:cave/fuck_art_just_need_performance/split/andesite", "placement": "air", "tries": 8},
+    {"placed_feature": "terralith:cave/fuck_art_just_need_performance/split/granite", "placement": "air", "tries": 8},
+    {"placed_feature": "terralith:cave/jungle/floor", "placement": "floor", "tries": 40},
+    {"placed_feature": "terralith:cave/jungle/vegetation", "placement": "floor", "tries": 40},
+    {"placed_feature": "terralith:cave/jungle/ceiling_moss", "placement": "ceiling", "tries": 40}
+  ]
+}

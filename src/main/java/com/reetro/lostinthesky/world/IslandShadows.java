@@ -6,7 +6,16 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
+import com.reetro.lostinthesky.LostInTheSky;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.QuartPos;
+import net.minecraft.core.SectionPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.neoforged.bus.api.IEventBus;
@@ -57,11 +66,138 @@ public final class IslandShadows {
                 return null;
             }
             if (levelChunk.getLevel().isClientSide()) {
-                return CLIENT_BOTTOMS.get(chunk.getPos().toLong());
+                return merge(CLIENT_BOTTOMS.get(chunk.getPos().toLong()), floatingBottoms(chunk, false));
             }
         }
         SkyWorld sky = SkyWorld.get();
-        return sky == null ? null : computeBottoms(sky, chunk.getPos());
+        if (sky == null) {
+            return null;
+        }
+        boolean floatingNear = sky.floatingIslandBiomeNear(chunk.getPos().getMiddleBlockX(), chunk.getPos().getMiddleBlockZ());
+        return merge(computeBottoms(sky, chunk.getPos()), floatingNear ? floatingBottoms(chunk, true) : null);
+    }
+
+    /**
+     * Biomes whose floating islands come from another mod's terrain, not from {@link SkyWorld}, e.g.
+     * Terralith's skylands ({@code data/lost_in_the_sky/tags/worldgen/biome/floating_island_biomes.json},
+     * optional entries). Their islands cast no shadow either.
+     */
+    public static final TagKey<Biome> FLOATING_ISLAND_BIOMES =
+            TagKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath(LostInTheSky.MODID, "floating_island_biomes"));
+    /** Air a floating island's underside needs under it (overhangs and cave roofs have less, or no ground in reach). */
+    private static final int FLOATING_MIN_GAP = 16;
+    /** Floating island undersides are at least this high (keeps sea-floor caves under such biomes dark). */
+    private static final int FLOATING_MIN_Y = 80;
+
+    /**
+     * Undersides of floating islands made by the terrain itself ({@link #FLOATING_ISLAND_BIOMES}),
+     * found from the chunk's own blocks: per column, the lowest block of a solid piece at
+     * {@link #FLOATING_MIN_Y} or higher with at least {@link #FLOATING_MIN_GAP} air under it.
+     *
+     * @param anyBiome the server already knows such a biome is near ({@link SkyWorld#floatingIslandBiomeNear}),
+     *                 so every floating piece counts (Terralith's island edges are in the ocean biome). Else
+     *                 (the client, which gets the server's undersides anyway) only pieces in such a biome count.
+     * @return the undersides, or null if none
+     */
+    @Nullable
+    static int[] floatingBottoms(ChunkAccess chunk, boolean anyBiome) {
+        LevelChunkSection[] sections = chunk.getSections();
+        int highest = -1;
+        for (int i = sections.length - 1; i >= 0; i--) {
+            LevelChunkSection section = sections[i];
+            if (!section.hasOnlyAir() && (anyBiome || section.getBiomes().maybeHas(biome -> biome.is(FLOATING_ISLAND_BIOMES)))) {
+                highest = i;
+                break;
+            }
+        }
+        if (highest < 0) {
+            return null;
+        }
+        int top = SectionPos.sectionToBlockCoord(chunk.getSectionYFromSectionIndex(highest)) + 15;
+        int lowest = Math.max(chunk.getMinBuildHeight(), FLOATING_MIN_Y - FLOATING_MIN_GAP);
+        if (top < FLOATING_MIN_Y) {
+            return null;
+        }
+        int[] bottoms = null;
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        int minX = chunk.getPos().getMinBlockX();
+        int minZ = chunk.getPos().getMinBlockZ();
+        for (int z = 0; z < 16; z++) {
+            for (int x = 0; x < 16; x++) {
+                int found = NO_ISLAND;
+                int underside = Integer.MIN_VALUE; // lowest block of the solid run above the current air
+                int runTop = Integer.MIN_VALUE;    // highest block of that run
+                int air = 0;
+                for (int y = top; y >= lowest; y--) {
+                    boolean empty = chunk.getBlockState(pos.set(minX + x, y, minZ + z)).isAir();
+                    if (empty) {
+                        air++;
+                        continue;
+                    }
+                    if (air > 0) {
+                        // A solid run starts here; the one above ends if enough air lies between.
+                        if (air >= FLOATING_MIN_GAP && isFloating(chunk, anyBiome, minX + x, underside, runTop, minZ + z)) {
+                            found = Math.min(found, underside);
+                        }
+                        runTop = y;
+                    } else if (runTop == Integer.MIN_VALUE) {
+                        runTop = y;
+                    }
+                    air = 0;
+                    underside = y;
+                }
+                // Air all the way down to the bottom of the scan: the ground is lower still.
+                if (air >= FLOATING_MIN_GAP && isFloating(chunk, anyBiome, minX + x, underside, runTop, minZ + z)) {
+                    found = Math.min(found, underside);
+                }
+                if (found != NO_ISLAND) {
+                    if (bottoms == null) {
+                        bottoms = new int[256];
+                        Arrays.fill(bottoms, NO_ISLAND);
+                    }
+                    bottoms[x + z * 16] = found;
+                }
+            }
+        }
+        return bottoms;
+    }
+
+    /**
+     * True if the solid run from {@code bottom} to {@code top} in column x/z is a floating island: high
+     * enough, and in a floating-island biome anywhere along it. Not just at its underside: Terralith's
+     * skylands biome only starts partway up its islands, the bottoms are in the ocean biome below.
+     */
+    private static boolean isFloating(ChunkAccess chunk, boolean anyBiome, int x, int bottom, int top, int z) {
+        if (bottom == Integer.MIN_VALUE || bottom < FLOATING_MIN_Y) {
+            return false;
+        }
+        if (anyBiome) {
+            return true;
+        }
+        int qx = QuartPos.fromBlock(x);
+        int qz = QuartPos.fromBlock(z);
+        for (int qy = QuartPos.fromBlock(bottom); qy <= QuartPos.fromBlock(top); qy++) {
+            if (chunk.getNoiseBiome(qx, qy, qz).is(FLOATING_ISLAND_BIOMES)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Per column, the lower of two underside arrays (either may be null). */
+    @Nullable
+    private static int[] merge(@Nullable int[] a, @Nullable int[] b) {
+        if (a == null) {
+            return b;
+        }
+        if (b == null) {
+            return a;
+        }
+        int[] out = new int[256];
+        for (int i = 0; i < 256; i++) {
+            out[i] = Math.min(a[i], b[i]);
+        }
+        return out;
     }
 
     @Nullable

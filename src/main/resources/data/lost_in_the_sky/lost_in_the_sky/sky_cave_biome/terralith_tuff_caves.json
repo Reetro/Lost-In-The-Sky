@@ -1,0 +1,10 @@
+{
+  "neoforge:conditions": [{"type": "neoforge:mod_loaded", "modid": "terralith"}],
+  "layer": "lost_in_the_sky:lower",
+  "biome": "terralith:cave/tuff_caves",
+  "weight": 1,
+  "decorations": [
+    {"placed_feature": "terralith:cave/fuck_art_just_need_performance/tuff", "placement": "air", "tries": 30},
+    {"feature": "minecraft:glow_lichen", "placement": "air", "tries": 6}
+  ]
+}

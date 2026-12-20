@@ -21,12 +21,16 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BiomeTags;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
+import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.neoforged.neoforge.common.Tags;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import org.jetbrains.annotations.Nullable;
@@ -110,6 +114,7 @@ public final class SkyWorld {
         Registry<SkyEncounter> encounterRegistry = access.registryOrThrow(SkyRegistries.SKY_ENCOUNTER);
         Registry<Biome> biomes = access.registryOrThrow(Registries.BIOME);
         Registry<ConfiguredFeature<?, ?>> features = access.registryOrThrow(Registries.CONFIGURED_FEATURE);
+        Registry<PlacedFeature> placedFeatures = access.registryOrThrow(Registries.PLACED_FEATURE);
 
         List<CompiledLayer> layers = new ArrayList<>();
         for (Map.Entry<ResourceKey<SkyLayer>, SkyLayer> entry : layerRegistry.entrySet()) {
@@ -184,11 +189,13 @@ public final class SkyWorld {
             }
             List<CompiledCaveDecoration> decorations = new ArrayList<>();
             for (SkyCaveBiome.Decoration decoration : def.decorations()) {
-                Optional<Holder.Reference<ConfiguredFeature<?, ?>>> feature = features.getHolder(decoration.feature());
+                Optional<? extends Holder<ConfiguredFeature<?, ?>>> feature = decoration.feature().isPresent()
+                        ? features.getHolder(decoration.feature().get())
+                        : decoration.placedFeature().flatMap(placedFeatures::getHolder).map(placed -> placed.value().feature());
                 if (feature.isPresent()) {
                     decorations.add(new CompiledCaveDecoration(feature.get(), decoration.placement(), decoration.tries(), decoration.chance()));
                 } else {
-                    LostInTheSky.LOGGER.warn("Sky cave biome {} uses unknown feature {}", entry.getKey().location(), decoration.feature().location());
+                    LostInTheSky.LOGGER.warn("Sky cave biome {} uses unknown feature {}", entry.getKey().location(), decoration.describe());
                 }
             }
             layer.caveBiomes.add(new CompiledCaveBiome(entry.getKey().location(), def, biome.get(), decorations));
@@ -592,6 +599,50 @@ public final class SkyWorld {
      * The overworld generator's surface biome at a block, for {@code mirror_ground_biome} layers, or
      * null over oceans and rivers (an island can't be water) or if the biome is an underground one.
      */
+    /** Floating-island biome checks cached per 64x64 block area: Long2Boolean-like, true/false. */
+    private final Map<Long, Boolean> floatingNear = new ConcurrentHashMap<>();
+
+    /**
+     * True if the overworld's biome source puts a floating-island biome
+     * ({@link IslandShadows#FLOATING_ISLAND_BIOMES}, e.g. Terralith's skylands) within about 64 blocks of
+     * block column x/z, at island heights. Such islands reach past their own biome (Terralith's edges are
+     * plain stone in the ocean biome), so their shadow fix looks for the biome nearby, not in the island.
+     * From noise only, cached per 64x64 area; false when the tag is empty (no such mod).
+     */
+    public boolean floatingIslandBiomeNear(int x, int z) {
+        long key = ChunkPos.asLong(x >> 6, z >> 6);
+        Boolean cached = floatingNear.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        boolean found = false;
+        ServerLevel overworld = server.overworld();
+        if (overworld != null && overworld.registryAccess().registryOrThrow(Registries.BIOME)
+                .getTag(IslandShadows.FLOATING_ISLAND_BIOMES).map(tag -> tag.size() > 0).orElse(false)) {
+            BiomeSource source = overworld.getChunkSource().getGenerator().getBiomeSource();
+            Climate.Sampler sampler = overworld.getChunkSource().randomState().sampler();
+            int baseX = (x >> 6 << 6) + 32;
+            int baseZ = (z >> 6 << 6) + 32;
+            search:
+            for (int dx = -96; dx <= 96; dx += 24) {
+                for (int dz = -96; dz <= 96; dz += 24) {
+                    for (int y = 96; y <= 320; y += 32) {
+                        if (source.getNoiseBiome(QuartPos.fromBlock(baseX + dx), QuartPos.fromBlock(y), QuartPos.fromBlock(baseZ + dz), sampler)
+                                .is(IslandShadows.FLOATING_ISLAND_BIOMES)) {
+                            found = true;
+                            break search;
+                        }
+                    }
+                }
+            }
+        }
+        if (floatingNear.size() > CACHE_LIMIT) {
+            floatingNear.clear();
+        }
+        floatingNear.put(key, found);
+        return found;
+    }
+
     @Nullable
     private Holder<Biome> groundBiome(int x, int y, int z) {
         ServerLevel overworld = server.overworld();

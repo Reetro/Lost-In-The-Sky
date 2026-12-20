@@ -1,0 +1,11 @@
+{
+  "neoforge:conditions": [{"type": "neoforge:mod_loaded", "modid": "terralith"}],
+  "layer": "lost_in_the_sky:lower",
+  "biome": "terralith:cave/diorite_caves",
+  "weight": 1,
+  "decorations": [
+    {"placed_feature": "terralith:cave/fuck_art_just_need_performance/diorite", "placement": "air", "tries": 24},
+    {"placed_feature": "terralith:cave/stone/diorite_clearing", "placement": "ceiling", "tries": 1, "chance": 0.3},
+    {"feature": "minecraft:glow_lichen", "placement": "air", "tries": 6}
+  ]
+}

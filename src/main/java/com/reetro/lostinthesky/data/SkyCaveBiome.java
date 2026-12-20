@@ -1,6 +1,7 @@
 package com.reetro.lostinthesky.data;
 
 import com.mojang.serialization.Codec;
+import com.mojang.serialization.DataResult;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
@@ -8,8 +9,10 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.StringRepresentable;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
+import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * A cave biome for the inside of a layer's cave islands, e.g. {@code minecraft:lush_caves}. Loaded
@@ -35,19 +38,36 @@ public record SkyCaveBiome(ResourceLocation layer, ResourceKey<Biome> biome, int
     ).apply(i, SkyCaveBiome::new));
 
     /**
-     * @param feature   configured feature to place, e.g. {@code minecraft:moss_patch}
-     * @param placement where in the cave: on the floor, under the ceiling, or anywhere in the cave air
-     * @param tries     attempts per chunk (each picks a random column, so caves that fill more of the
-     *                  chunk get more)
-     * @param chance    chance that each attempt places the feature
+     * One decoration: either {@code feature} (a configured feature) or {@code placed_feature} (a placed
+     * feature, of which only its configured feature is used: where it goes is decided here, not by the
+     * placed feature's own rules, which are made for caves underground). The second can point at
+     * features another mod defines inline in its placed features, like Terralith's cave biomes.
+     *
+     * @param feature       configured feature to place, e.g. {@code minecraft:moss_patch}
+     * @param placedFeature placed feature whose configured feature to place, e.g. {@code terralith:cave/fungal/floor}
+     * @param placement     where in the cave: on the floor, under the ceiling, or anywhere in the cave air
+     * @param tries         attempts per chunk (each picks a random column, so caves that fill more of the
+     *                      chunk get more)
+     * @param chance        chance that each attempt places the feature
      */
-    public record Decoration(ResourceKey<ConfiguredFeature<?, ?>> feature, Placement placement, int tries, float chance) {
-        public static final Codec<Decoration> CODEC = RecordCodecBuilder.create(i -> i.group(
-                ResourceKey.codec(Registries.CONFIGURED_FEATURE).fieldOf("feature").forGetter(Decoration::feature),
+    public record Decoration(Optional<ResourceKey<ConfiguredFeature<?, ?>>> feature,
+                             Optional<ResourceKey<PlacedFeature>> placedFeature,
+                             Placement placement, int tries, float chance) {
+        public static final Codec<Decoration> CODEC = RecordCodecBuilder.<Decoration>create(i -> i.group(
+                ResourceKey.codec(Registries.CONFIGURED_FEATURE).optionalFieldOf("feature").forGetter(Decoration::feature),
+                ResourceKey.codec(Registries.PLACED_FEATURE).optionalFieldOf("placed_feature").forGetter(Decoration::placedFeature),
                 Placement.CODEC.optionalFieldOf("placement", Placement.FLOOR).forGetter(Decoration::placement),
                 Codec.intRange(1, 256).optionalFieldOf("tries", 1).forGetter(Decoration::tries),
                 Codec.floatRange(0f, 1f).optionalFieldOf("chance", 1f).forGetter(Decoration::chance)
-        ).apply(i, Decoration::new));
+        ).apply(i, Decoration::new)).validate(d -> d.feature.isPresent() == d.placedFeature.isPresent()
+                ? DataResult.error(() -> "A cave decoration needs exactly one of \"feature\" or \"placed_feature\"")
+                : DataResult.success(d));
+
+        /** The id it names, for log messages. */
+        public String describe() {
+            return feature.map(k -> k.location().toString())
+                    .orElseGet(() -> "placed " + placedFeature.map(k -> k.location().toString()).orElse("?"));
+        }
     }
 
     public enum Placement implements StringRepresentable {

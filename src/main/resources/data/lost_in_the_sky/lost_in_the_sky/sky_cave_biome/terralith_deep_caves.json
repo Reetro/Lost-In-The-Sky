@@ -1,0 +1,9 @@
+{
+  "neoforge:conditions": [{"type": "neoforge:mod_loaded", "modid": "terralith"}],
+  "layer": "lost_in_the_sky:lower",
+  "biome": "terralith:cave/deep_caves",
+  "weight": 1,
+  "decorations": [
+    {"feature": "minecraft:glow_lichen", "placement": "air", "tries": 6}
+  ]
+}

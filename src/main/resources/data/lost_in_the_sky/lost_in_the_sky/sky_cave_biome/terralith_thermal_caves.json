@@ -1,0 +1,17 @@
+{
+  "neoforge:conditions": [{"type": "neoforge:mod_loaded", "modid": "terralith"}],
+  "layer": "lost_in_the_sky:lower",
+  "biome": "terralith:cave/thermal_caves",
+  "weight": 1,
+  "decorations": [
+    {"placed_feature": "terralith:cave/thermal/surface/floor", "placement": "floor", "tries": 16},
+    {"placed_feature": "terralith:cave/thermal/surface/clay", "placement": "floor", "tries": 12},
+    {"placed_feature": "terralith:cave/thermal/surface/ceiling", "placement": "ceiling", "tries": 16},
+    {"placed_feature": "terralith:cave/thermal/dripstone", "placement": "ceiling", "tries": 10},
+    {"placed_feature": "terralith:cave/thermal/dripleaf_clay", "placement": "floor", "tries": 10},
+    {"placed_feature": "terralith:cave/thermal/lichen_clay", "placement": "floor", "tries": 10},
+    {"placed_feature": "terralith:cave/stone/granite_roots", "placement": "ceiling", "tries": 1, "chance": 0.3},
+    {"placed_feature": "terralith:cave/stone/andesite_boulders", "placement": "floor", "tries": 1, "chance": 0.25},
+    {"placed_feature": "terralith:cave/stone/diorite_clearing", "placement": "ceiling", "tries": 1, "chance": 0.3}
+  ]
+}
