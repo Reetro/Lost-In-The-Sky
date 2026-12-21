@@ -24,7 +24,10 @@ import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.joml.Vector3d;
 
-/** {@code /shippath [on|off]}: draws the routes AI controllers are flying, for the player who turned it on. */
+/**
+ * {@code /shippath [on|off]}: draws the routes AI controllers are flying, and the checks of the way ahead their
+ * {@link PathFollower} makes, for the player who turned it on.
+ */
 @EventBusSubscriber(modid = LostInTheSky.MODID)
 public final class AiPathDebug {
     /** Game ticks between updates. */
@@ -72,7 +75,12 @@ public final class AiPathDebug {
         if (!pilot.noWay()) {
             points.add(new Vec3(target.x, target.y, target.z));
         }
-        AiPathPayload payload = new AiPathPayload(controller, points);
+        List<AiPathPayload.Probe> probes = new ArrayList<>();
+        for (PathFollower.Probe probe : pilot.probes()) {
+            probes.add(new AiPathPayload.Probe(new Vec3(probe.from().x, probe.from().y, probe.from().z),
+                    new Vec3(probe.to().x, probe.to().y, probe.to().z), probe.result().ordinal()));
+        }
+        AiPathPayload payload = new AiPathPayload(controller, points, probes, (float) pilot.radius(), (float) pilot.halfHeight());
         for (ServerPlayer player : level.players()) {
             if (VIEWERS.contains(player.getUUID())) {
                 PacketDistributor.sendToPlayer(player, payload);

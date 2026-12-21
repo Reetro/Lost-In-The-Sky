@@ -21,6 +21,8 @@ import org.joml.Vector3d;
 @EventBusSubscriber(modid = LostInTheSky.MODID, value = Dist.CLIENT)
 public final class CollisionShapeClient {
     private static final int COLOR = 0xFF40D9FF;
+    /** A Raycast node's line up to what it hit. */
+    private static final int HIT_COLOR = 0xFFFF4040;
     /** Ticks without an update before a shape goes: it's sent every 5. */
     private static final int LIFETIME = 8;
     /** Straight pieces per ring of a sphere. */
@@ -34,7 +36,23 @@ public final class CollisionShapeClient {
     /** By controller, sphere or box, and size, so a moving shape is updated rather than drawn twice. */
     private static final Map<String, Shape> SHAPES = new HashMap<>();
 
+    private static final class Ray {
+        com.reetro.lostinthesky.network.RaycastLinePayload payload;
+        int age;
+    }
+
+    /** By controller and which way the line goes (to the nearest of a few degrees), likewise. */
+    private static final Map<String, Ray> RAYS = new HashMap<>();
+
     private CollisionShapeClient() {
+    }
+
+    public static void handleRay(com.reetro.lostinthesky.network.RaycastLinePayload payload) {
+        Vec3 way = payload.to().subtract(payload.from()).normalize();
+        String key = payload.controller().asLong() + ":" + Math.round(way.x * 8) + "," + Math.round(way.y * 8) + "," + Math.round(way.z * 8);
+        Ray ray = RAYS.computeIfAbsent(key, k -> new Ray());
+        ray.payload = payload;
+        ray.age = 0;
     }
 
     public static void handle(CollisionShapePayload payload) {
@@ -48,17 +66,19 @@ public final class CollisionShapeClient {
     public static void onClientTick(ClientTickEvent.Post event) {
         if (!Minecraft.getInstance().isPaused()) {
             SHAPES.values().removeIf(shape -> ++shape.age > LIFETIME);
+            RAYS.values().removeIf(ray -> ++ray.age > LIFETIME);
         }
     }
 
     @SubscribeEvent
     public static void onLogout(ClientPlayerNetworkEvent.LoggingOut event) {
         SHAPES.clear();
+        RAYS.clear();
     }
 
     @SubscribeEvent
     public static void onRenderLevel(RenderLevelStageEvent event) {
-        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES || SHAPES.isEmpty()) {
+        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES || SHAPES.isEmpty() && RAYS.isEmpty()) {
             return;
         }
         Vec3 camera = event.getCamera().getPosition();
@@ -99,6 +119,15 @@ public final class CollisionShapeClient {
                     }
                 }
             }
+        }
+        for (Ray ray : RAYS.values()) {
+            var p = ray.payload;
+            Vector3d from = new Vector3d(p.from().x, p.from().y, p.from().z);
+            Vector3d end = new Vector3d(p.end().x, p.end().y, p.end().z);
+            if (p.hit()) {
+                AiLinkClient.line(lines, pose, camera, from, end, HIT_COLOR);
+            }
+            AiLinkClient.line(lines, pose, camera, p.hit() ? end : from, new Vector3d(p.to().x, p.to().y, p.to().z), COLOR);
         }
         buffers.endBatch(AiRenderTypes.LINES_SEE_THROUGH);
     }

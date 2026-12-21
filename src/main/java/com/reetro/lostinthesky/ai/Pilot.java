@@ -9,7 +9,9 @@ import org.joml.Vector3dc;
  * Moves any vehicle with whatever controls it has. Each tick it decides how the vehicle should be moving, compares that
  * with how its motion is really changing, and nudges the controls by what should close the gap, going by what
  * {@link ControlLearner} found each one does. Weight, lift, drag and the like never need to be known: they're part of
- * the motion it measures. Plain Java, so it can be simulated standalone.
+ * the motion it measures. A vehicle with controls that tip it (ailerons, elevators, propellers on one side) banks into
+ * turns, and one held up only by moving (a plane) also points its nose along its climb, never slows below its minimum
+ * speed in the air, and circles the point instead of stopping there. Plain Java, so it can be simulated standalone.
  */
 final class Pilot {
     /** Slow enough to call it stopped, and how far it may drift before it starts up again. */
@@ -31,8 +33,39 @@ final class Pilot {
      */
     private static final double MIN_TURN = 0.002;
     /** Share of an axis' acceleration a vehicle needs both ways before it counts as able to move along it. */
-    private static final double[] GAIN = {0.6, 0.6, 0.6, 2.0};
-    private static final double[] LIMIT = {3.0, 1.5, 3.0, 2.0};
+    private static final double[] GAIN = {0.6, 0.6, 0.6, 2.0, 2.0, 2.0};
+    private static final double[] LIMIT = {3.0, 1.5, 3.0, 2.0, 1.5, 1.5};
+    /** Blocks/s each second: what a vehicle's own lift holds up, so leaning it by a share pushes it sideways by that share. */
+    private static final double GRAVITY = 11.0;
+    /** How far it may lean into a turn, and pitch for a climb (sine of the angle). */
+    private static final double MAX_BANK = 0.5;
+    private static final double MAX_PITCH = 0.35;
+    /** Leaning: share of the way to the wanted lean to tip each second, and the fastest it may tip. */
+    private static final double TILT_GAIN = 2.0;
+    private static final double MAX_TILT_RATE = 0.8;
+    /** Learned tipping (each second) weaker than this doesn't count. */
+    private static final double MIN_TILT = 0.05;
+    /** Flying on its lift: radians a second of turn wanted per radian off course (others use 0.7). */
+    private static final double FLYING_TURN_GAIN = 0.35;
+    /** Flying on its lift, it cruises at this many times its minimum speed (the speed of its air test). */
+    private static final double CRUISE = 1.6;
+    /** How much of the difference between the climb it wants and the climb it has goes into pitching. */
+    private static final double CLIMB_CORRECTION = 1.0;
+    /** Until it knows better: how slow a vehicle held up by moving may fly, and how wide it turns. */
+    private static final double DEFAULT_MIN_SPEED = 4.0;
+    private static final double DEFAULT_TURN_RADIUS = 16.0;
+    /**
+     * A control that integrates (a swivelled surface) is steered by where it should be: it's moved there over this many
+     * seconds, never farther from the middle than it was seen to work ({@link Control#range}).
+     */
+    private static final double INTEGRATE_TIME = 0.5;
+    /** Turning at least this fast (rad/s), how wide it turns is measured; never wider than this. */
+    private static final double MEASURED_TURN = 0.15;
+    private static final double MAX_TURN_RADIUS = 200.0;
+    /** Circling a point at this many times its tightest turn. */
+    private static final double LOITER_RADIUS = 2.0;
+    /** How far round the circle ahead it heads while circling a point (radians). */
+    private static final double LOITER_LEAD = 0.7;
 
     private final double[] accel = new double[Motion.AXES];
     private double[] settled = new double[0];
@@ -51,6 +84,8 @@ final class Pilot {
     private boolean canReverse;
     private double maxForward;
     private double turnSide;
+    /** How fast it last wanted to climb (blocks/s). */
+    private double wantedClimb;
     private boolean parked;
     private boolean mayPark = true;
     private boolean turning;
@@ -61,6 +96,18 @@ final class Pilot {
     private double topSpeed = MAX_SPEED;
     private double hintX = 1.0;
     private double hintZ;
+    /** Some controls tip it both ways, across its front (banking) and along it (pitching). */
+    private boolean canBank;
+    private boolean canPitch;
+    /** Something holds it up standing still (a balloon, lift propellers), not only moving (wings). */
+    private boolean hovers;
+    /** Slowest it may fly when held up only by moving; 0 until known. */
+    private double minSpeed;
+    /** Tightest turn it has managed at speed, in blocks; 0 until seen. */
+    private double turnRadius;
+    private boolean loitering;
+    /** Which way round it circles (1 or -1), picked when it starts; 0 when not circling. */
+    private double loiterSide;
 
     /** Which way its front is, in the vehicle's level frame. */
     void setHint(double x, double z) {
@@ -97,6 +144,52 @@ final class Pilot {
         return canTurn;
     }
 
+    /** Some control tips it, so leaning is meant: it banks, and maybe pitches. */
+    boolean canTilt() {
+        return canBank || canPitch;
+    }
+
+    boolean hovers() {
+        return hovers;
+    }
+
+    /** Can fly, but only while moving: it can't stop in the air. */
+    boolean needsSpeed() {
+        return canFly && !hovers;
+    }
+
+    /** What its minimum speed is in the air (from the air test), 0 if not known. */
+    void setMinSpeed(double speed) {
+        minSpeed = speed;
+    }
+
+    double minSpeed() {
+        return minSpeed > 0.0 ? minSpeed : DEFAULT_MIN_SPEED;
+    }
+
+    double turnRadius() {
+        return turnRadius > 0.0 ? turnRadius : DEFAULT_TURN_RADIUS;
+    }
+
+    /** How wide it circles a point it can't stop at: wide enough for a gentle bank, since a steep one costs lift. */
+    double loiterRadius(double range) {
+        return Math.max(range, turnRadius() * LOITER_RADIUS);
+    }
+
+    /** Circling the point it was sent to, since it can't stop in the air: as good as there. */
+    boolean loitering() {
+        return loitering;
+    }
+
+    /** How hard a control tips it across its front (toward its right as seen from {@link #along}), and along it. */
+    double tiltAcross(Control c) {
+        return -c.effect[Motion.TILT_X] * forwardZ + c.effect[Motion.TILT_Z] * forwardX;
+    }
+
+    double tiltAlong(Control c) {
+        return c.effect[Motion.TILT_X] * forwardX + c.effect[Motion.TILT_Z] * forwardZ;
+    }
+
     boolean canMove() {
         return hasForward;
     }
@@ -118,6 +211,7 @@ final class Pilot {
      * Works out from what the controls do which ways this vehicle can move.
      */
     void survey(List<Control> controls) {
+        pair(controls);
         // The line the controls push along hardest, whichever way round each one is.
         steersByBrakes = !turns(controls, false) && turns(controls, true);
         turnsStill = false;
@@ -172,7 +266,65 @@ final class Pilot {
         canReverse = back > ahead * 0.3;
         canSlide = slide > ahead * 0.5;
         canFly = up > 0.3;
-        canTurn = turns(controls, true);
+        double still = 0.0;
+        for (Control c : controls) {
+            if (c.learnedSpeed == 0.0) {
+                still += Math.abs(c.effect[Motion.UP]);
+            }
+        }
+        hovers = still > 0.3;
+        // Only something flying on its lift steers by tipping: a balloon or a car only rocks.
+        canBank = needsSpeed() && tips(controls, true);
+        canPitch = needsSpeed() && tips(controls, false);
+        // Banking turns a plane even with no rudder.
+        canTurn = turns(controls, true) || canBank && needsSpeed();
+    }
+
+    /** Pairs one-way controls that move the same thing opposite ways (two keys on one swivel). */
+    private static void pair(List<Control> controls) {
+        for (Control c : controls) {
+            c.partner = null;
+            c.leads = false;
+        }
+        for (int i = 0; i < controls.size(); i++) {
+            Control one = controls.get(i);
+            if (!one.learned || !one.integrates || one.min < 0.0 || one.partner != null) {
+                continue;
+            }
+            for (int j = i + 1; j < controls.size(); j++) {
+                Control other = controls.get(j);
+                if (other.learned && other.integrates && other.min == 0.0 && other.partner == null && opposite(one, other)) {
+                    one.partner = other;
+                    other.partner = one;
+                    one.leads = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    /** Effects pointing (nearly) opposite ways, of about the same size. */
+    private static boolean opposite(Control a, Control b) {
+        double dot = 0.0, aa = 0.0, bb = 0.0;
+        for (int axis = 0; axis < Motion.AXES; axis++) {
+            dot += a.effect[axis] * b.effect[axis];
+            aa += a.effect[axis] * a.effect[axis];
+            bb += b.effect[axis] * b.effect[axis];
+        }
+        return aa > 1.0E-9 && bb > 1.0E-9 && dot < -0.8 * Math.sqrt(aa * bb) && aa < bb * 4.0 && bb < aa * 4.0;
+    }
+
+    /** Whether these can tip it both ways, across its front or along it. */
+    private boolean tips(List<Control> controls, boolean across) {
+        double one = 0.0, other = 0.0;
+        for (Control c : controls) {
+            if (c.learned) {
+                double tip = across ? tiltAcross(c) : tiltAlong(c);
+                one += Math.max(tip, c.min * tip);
+                other += Math.max(-tip, -c.min * tip);
+            }
+        }
+        return one > MIN_TILT && other > MIN_TILT;
     }
 
     /** Whether these can turn it both ways. */
@@ -185,6 +337,11 @@ final class Pilot {
             }
         }
         return left > MIN_TURN && right > MIN_TURN;
+    }
+
+    /** Pushes it forward or back, standing still too: an engine, not something that steers. */
+    boolean drives(Control c) {
+        return c.learned && !c.integrates && c.learnedSpeed == 0.0 && Math.abs(along(c)) > 0.01;
     }
 
     private boolean use(Control c) {
@@ -201,7 +358,9 @@ final class Pilot {
         for (int i = 0; i < settled.length; i++) {
             Control c = controls.get(i);
             c.advance(dt);
-            settled[i] = last == null ? c.actual : settled[i] + (c.actual - settled[i]) * blend;
+            // A surface: where it is, smoothed as the motion is, so it's compared with what the motion shows of it.
+            double now = c.integrates ? c.netPosition() : c.actual;
+            settled[i] = last == null ? now : settled[i] + (now - settled[i]) * blend;
         }
         for (int a = 0; a < Motion.AXES; a++) {
             if (last == null) {
@@ -216,7 +375,30 @@ final class Pilot {
 
     /** Holds its height with the controls learned so far, leaving one alone. */
     void hold(Motion motion, List<Control> controls, @Nullable Control except, double climb) {
-        apply(motion, controls, new double[] {0.0, climb, 0.0, 0.0}, new double[] {0.0, 2.0, 0.0, 0.0}, except);
+        double[] want = new double[Motion.AXES];
+        double[] weight = new double[Motion.AXES];
+        want[Motion.UP] = climb;
+        wantedClimb = climb;
+        weight[Motion.UP] = 2.0;
+        apply(motion, controls, want, weight, except);
+    }
+
+    /**
+     * Flies straight and level with the controls learned so far, leaving one alone and keeping {@code push} on whatever
+     * drives it forward (set by the caller): for the air test, where stopping isn't an option.
+     */
+    void level(Motion motion, List<Control> controls, @Nullable Control except) {
+        double[] want = new double[Motion.AXES];
+        double[] weight = new double[Motion.AXES];
+        // Something that tips it is how it climbs: pulling up straight to stop a sink is how planes stall.
+        weight[Motion.UP] = canFly && !canPitch ? 1.0 : 0.0;
+        weight[Motion.YAW] = canTurn ? 3.0 : 0.0;
+        if (canTilt()) {
+            lean(motion, want, true);
+            weight[Motion.TILT_X] = 2.0;
+            weight[Motion.TILT_Z] = 2.0;
+        }
+        apply(motion, controls, want, weight, except, true);
     }
 
     /** Whether it may shut down once it's there: not at points it's only passing, or it might never set off again. */
@@ -226,16 +408,32 @@ final class Pilot {
 
     /** @param toPoint world vector to where to head, {@code range} how close is close enough */
     void drive(Motion motion, List<Control> controls, Vector3dc toPoint, double range, boolean careful, boolean brake) {
+        // Held up only by moving: it can't stop in the air, so near the point it circles round it instead.
+        boolean flying = needsSpeed() && !motion.onGround;
+        boolean wasLoitering = loitering;
+        loitering = false;
+        // Only where it's to stay: on the way, the point it steers for is always a little ahead.
+        if (flying && mayPark) {
+            double radius = loiterRadius(range);
+            // Once circling, it keeps at it a good way out, or drifting off the circle would turn it back in.
+            if (Math.hypot(toPoint.x(), toPoint.z()) <= radius * (wasLoitering ? 2.0 : 1.0) + range + 2.0) {
+                if (!wasLoitering) {
+                    loiterSide = 0.0;
+                }
+                toPoint = aroundPoint(motion, toPoint, radius);
+                range = 0.0;
+                loitering = true;
+            }
+        }
         double x = motion.localX(toPoint.x(), toPoint.z());
         double z = motion.localZ(toPoint.x(), toPoint.z());
         double distance = Math.hypot(x, z);
         double left = Math.max(0.0, distance - range);
         // There and stopped: shut everything down but what holds it up, until it's some way off again.
-        parked = mayPark && (parked ? left <= RESTART : left <= 0.0
+        parked = mayPark && !flying && (parked ? left <= RESTART : left <= 0.0
                 && Math.hypot(motion.speed[0], motion.speed[2]) < PARK_SPEED && Math.abs(motion.speed[Motion.YAW]) < PARK_TURN);
         if (parked) {
-            double climb = Math.clamp(toPoint.y() * 0.25, -MAX_CLIMB, MAX_CLIMB);
-            apply(motion, controls, new double[] {0.0, climb, 0.0, 0.0}, new double[] {0.0, 2.0, 0.0, 0.0}, null);
+            hold(motion, controls, null, Math.clamp(toPoint.y() * 0.25, -MAX_CLIMB, MAX_CLIMB));
             for (Control c : controls) {
                 if (Math.abs(c.effect[Motion.UP]) <= 0.3) {
                     c.value = 0.0;
@@ -245,11 +443,17 @@ final class Pilot {
         }
         double[] want = new double[Motion.AXES];
         want[Motion.UP] = Math.clamp(toPoint.y() * 0.25, -MAX_CLIMB, MAX_CLIMB);
+        wantedClimb = want[Motion.UP];
         double room = left + runway * 0.5;
         double fast = Math.min(Math.min(topSpeed, MAX_SPEED * gentle),
                 Math.min(room * (canReverse ? 0.35 : 0.2), Math.sqrt(Math.max(0.0, maxForward) * room)));
         if (brake) {
             fast = 0.0;
+        }
+        if (flying) {
+            // It flies at the speed it was tested at (its minimum is a share of that); slower and it sinks.
+            fast = Math.max(fast, minSpeed() * CRUISE);
+            left = Math.max(left, 1.0);
         }
         if (distance > 1.0E-6 && hasForward && left > 0.0) {
             if (canSlide && !careful) {
@@ -276,7 +480,8 @@ final class Pilot {
                     turnsStill |= c.learnedSpeed == 0.0;
                 }
             }
-            double along = fast * Math.max(0.0, Math.cos(heading));
+            // Facing away, a car or ship holds back until it's turned; something flying can't slow down to turn.
+            double along = flying ? fast : fast * Math.max(0.0, Math.cos(heading));
             if (turnsOnlyMoving && !turnsStill) {
                 // Has to roll to turn. Facing well away, back up if it can while swinging the nose round.
                 along = Math.max(along, Math.min(fast, 2.0));
@@ -284,10 +489,16 @@ final class Pilot {
             want[0] = forwardX * along;
             want[2] = forwardZ * along;
             // Near enough straight is straight: only correct once clearly off course, and then until properly on it.
-            turning = Math.abs(heading) > (turning ? ON_COURSE : OFF_COURSE);
+            // Something flying takes seconds to bank in and out, so it steers smoothly, easing the turn off as it comes
+            // round; switching a turn on and off makes it weave.
+            turning = flying || Math.abs(heading) > (turning ? ON_COURSE : OFF_COURSE);
             if (turning) {
-                want[Motion.YAW] = Math.clamp(heading * 0.7, -MAX_TURN, MAX_TURN);
+                want[Motion.YAW] = Math.clamp(heading * (flying ? FLYING_TURN_GAIN : 0.7), -MAX_TURN, MAX_TURN);
+                watchTurn(motion, want[Motion.YAW]);
             }
+        }
+        if (canTilt()) {
+            lean(motion, want, flying);
         }
         double[] weight = weights();
         if (!turning) {
@@ -295,6 +506,11 @@ final class Pilot {
             weight[Motion.YAW] *= STEADY;
         }
         apply(motion, controls, want, weight, null);
+    }
+
+    /** How fast it last wanted to climb (blocks/s). */
+    double wantedClimb() {
+        return wantedClimb;
     }
 
     /** Some control turns it while it's standing still (cars only turn while rolling). */
@@ -329,8 +545,75 @@ final class Pilot {
         return within && Math.abs(motion.speed[Motion.YAW]) < PARK_TURN;
     }
 
+    /**
+     * The point to head for to circle round {@code center} (relative to the vehicle) at {@code radius}, the way it's
+     * already going round.
+     */
+    private Vector3d aroundPoint(Motion motion, Vector3dc center, double radius) {
+        double px = -center.x();
+        double pz = -center.z();
+        double worldX = motion.speed[0] * motion.cos - motion.speed[2] * motion.sin;
+        double worldZ = motion.speed[0] * motion.sin + motion.speed[2] * motion.cos;
+        // The way it's going round when it starts, kept: near the middle that would keep changing.
+        if (loiterSide == 0.0) {
+            loiterSide = px * worldZ - pz * worldX >= 0.0 ? 1.0 : -1.0;
+        }
+        double angle = Math.atan2(pz, px) + loiterSide * LOITER_LEAD;
+        return new Vector3d(center.x() + Math.cos(angle) * radius, center.y(), center.z() + Math.sin(angle) * radius);
+    }
+
+    /** Turning as hard as it's asked to: how wide that turn is shows how tight it can turn. */
+    private void watchTurn(Motion motion, double wantedTurn) {
+        double speed = Math.abs(forwardSpeed(motion));
+        double turn = Math.abs(motion.speed[Motion.YAW]);
+        // Only once it's really turning: just starting a turn, it looks far wider than it is.
+        if (Math.abs(wantedTurn) < MAX_TURN * 0.9 || speed < 1.0 || turn < MEASURED_TURN || motion.onGround) {
+            return;
+        }
+        double radius = Math.min(speed / turn, MAX_TURN_RADIUS);
+        // Quick to believe a tighter turn, slow to give one up: one turn may not have been its hardest.
+        double now = turnRadius();
+        turnRadius = now + (radius - now) * (radius < now ? 0.05 : 0.002);
+    }
+
+    /**
+     * How it should lean: into the turn it wants (a lean pushes it sideways by that share of its lift), and if it flies
+     * on its lift, nose up or down along the climb it wants. Asks for tipping toward that.
+     */
+    private void lean(Motion motion, double[] want, boolean flying) {
+        double speed = forwardSpeed(motion);
+        double across = 0.0;
+        double along = 0.0;
+        if (canBank && Math.abs(speed) > 1.0 && !motion.onGround) {
+            // Turning at w needs v x w toward the inside; the inside of a positive turn is the negative side.
+            across = Math.clamp(-speed * want[Motion.YAW] / GRAVITY, -MAX_BANK, MAX_BANK);
+        }
+        if (canPitch && flying) {
+            // Nose up leans its up backward: along the climb it wants, and more by how far its climb is off that.
+            // Too slow: nose down to pick up speed, whatever the climb wanted.
+            // Climbing trades speed for height, so it only climbs with speed to spare: slow, it's all nose down.
+            double fastNow = Math.max(1.0, Math.abs(speed));
+            double climb = -(want[Motion.UP] + (want[Motion.UP] - motion.speed[Motion.UP]) * CLIMB_CORRECTION) / fastNow;
+            double spare = Math.clamp((Math.abs(speed) - minSpeed() * 1.1) / (minSpeed() * 0.4), 0.0, 1.0);
+            double slow = Math.clamp((minSpeed() * 1.15 - Math.abs(speed)) / minSpeed(), 0.0, 1.0);
+            along = Math.clamp(Math.clamp(climb, -MAX_PITCH, MAX_PITCH) * (climb < 0.0 ? spare : 1.0)
+                    + slow * MAX_PITCH * 2.0, -MAX_PITCH, MAX_PITCH);
+        }
+        double tiltX = along * forwardX - across * forwardZ;
+        double tiltZ = along * forwardZ + across * forwardX;
+        want[Motion.TILT_X] = Math.clamp((tiltX - motion.tiltX) * TILT_GAIN, -MAX_TILT_RATE, MAX_TILT_RATE);
+        want[Motion.TILT_Z] = Math.clamp((tiltZ - motion.tiltZ) * TILT_GAIN, -MAX_TILT_RATE, MAX_TILT_RATE);
+    }
+
     private double[] weights() {
-        double[] weight = {0.0, canFly ? 2.0 : 0.0, 0.0, 3.0};
+        double[] weight = new double[Motion.AXES];
+        // Flying on its lift, it climbs by pitching (see lean), not by pulling up straight.
+        weight[Motion.UP] = !canFly ? 0.0 : needsSpeed() && canPitch ? 0.0 : 2.0;
+        weight[Motion.YAW] = 3.0;
+        if (canTilt()) {
+            weight[Motion.TILT_X] = 2.0;
+            weight[Motion.TILT_Z] = 2.0;
+        }
         // Only push along the ways it can go: the rest would fight what it can do.
         if (hasForward) {
             weight[0] = canSlide ? 1.0 : Math.abs(forwardX);
@@ -340,6 +623,12 @@ final class Pilot {
     }
 
     private void apply(Motion motion, List<Control> controls, double[] want, double[] weight, @Nullable Control except) {
+        apply(motion, controls, want, weight, except, false);
+    }
+
+    /** @param keepDrive leave what drives it forward as it is (the caller sets it) */
+    private void apply(Motion motion, List<Control> controls, double[] want, double[] weight, @Nullable Control except,
+                       boolean keepDrive) {
         int n = controls.size();
         double speed = forwardSpeed(motion);
         double[] missing = new double[Motion.AXES];
@@ -347,10 +636,12 @@ final class Pilot {
             double target = Math.clamp((want[a] - motion.speed[a]) * GAIN[a], -limit(a), limit(a));
             missing[a] = target - accel[a];
         }
-        // Engines that make it lean: go easier from now on, and slowly try a little more.
-        gentle = Math.clamp(gentle + (motion.upright < 0.86 ? -0.02 : 0.0005), 0.15, 1.0);
+        // Engines that make it lean: go easier from now on, and slowly try a little more. A vehicle that tips on
+        // purpose (banking) only minds leaning far over.
+        double easy = canTilt() ? 0.5 : 0.86;
+        gentle = canTilt() ? gentle : Math.clamp(gentle + (motion.upright < easy ? -0.02 : 0.0005), 0.15, 1.0);
         // Leaning hard: stop pushing sideways, whatever is tipping it over.
-        double lean = Math.clamp((motion.upright - 0.8) / 0.12, 0.0, 1.0);
+        double lean = Math.clamp((motion.upright - (easy - 0.06)) / 0.12, 0.0, 1.0);
         double[] row = weight.clone();
         row[0] *= lean;
         row[2] *= lean;
@@ -359,7 +650,8 @@ final class Pilot {
         double biggest = 0.0;
         for (int i = 0; i < n; i++) {
             Control c = controls.get(i);
-            if (c == except || !use(c)) {
+            // Of a pair, only the one that leads is steered.
+            if (c == except || !use(c) || keepDrive && drives(c) || c.partner != null && (!c.leads || c.partner == except)) {
                 continue;
             }
             for (int a = 0; a < Motion.AXES; a++) {
@@ -387,7 +679,14 @@ final class Pilot {
                     gradient += effects[i][a] * residual[a];
                 }
                 double next = change[i] - gradient / (size[i] + regular);
-                next = Math.clamp(next, (c.min - settled[i]) / lead, (1.0 - settled[i]) / lead);
+                if (c.integrates) {
+                    // Where to have it (from where the motion shows it was), within its range; one way only if it
+                    // can't be moved back.
+                    double low = c.min < 0.0 || c.partner != null ? -c.range : c.netPosition();
+                    next = Math.clamp(next, Math.min(0.0, low - settled[i]), Math.max(0.0, c.range - settled[i]));
+                } else {
+                    next = Math.clamp(next, (c.min - settled[i]) / lead, (1.0 - settled[i]) / lead);
+                }
                 double delta = next - change[i];
                 for (int a = 0; a < Motion.AXES; a++) {
                     residual[a] += effects[i][a] * delta;
@@ -397,7 +696,19 @@ final class Pilot {
         }
         for (int i = 0; i < n; i++) {
             Control c = controls.get(i);
-            if (c == except || !c.learned) {
+            if (c == except || !c.learned || keepDrive && drives(c) || c.partner != null && (!c.leads || c.partner == except)) {
+                continue;
+            }
+            if (c.integrates && use(c)) {
+                // Move it there over the next half second, then hold it (a speed of 0).
+                double rate = size[i] <= 1.0E-12 ? 0.0
+                        : Math.clamp((settled[i] + change[i] - c.netPosition()) / INTEGRATE_TIME, -1.0, 1.0);
+                if (c.partner != null) {
+                    c.value = Math.max(rate, 0.0);
+                    c.partner.value = Math.max(-rate, 0.0);
+                } else {
+                    c.value = Math.clamp(rate, c.min, 1.0);
+                }
                 continue;
             }
             if (!use(c)) {

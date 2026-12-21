@@ -23,7 +23,7 @@ public interface AiContext {
      */
     boolean driveTo(Vector3dc goal, double range, Vector3dc target);
 
-    /** How close counts as there for {@link #driveTo(Vector3dc)}, in blocks, horizontally. */
+    /** How close counts as therefore {@link #driveTo(Vector3dc)}, in blocks, horizontally. */
     double ARRIVED = 2.0;
 
     /**
@@ -50,6 +50,15 @@ public interface AiContext {
      * @param size   its whole width, height and depth, in blocks
      */
     java.util.List<WorldRef> entitiesInside(boolean sphere, Vector3dc size, EntityFilter filter);
+
+    /**
+     * What a straight line from the vehicle's middle, {@code distance} blocks long, hits first: not the vehicle itself,
+     * what's joined to it or anyone aboard. Blocks are in the way of everything (it's a line of sight). A block comes
+     * back as its position (on another vehicle, its place there, which follows it), an entity as itself, a vehicle as
+     * the block in its middle. Null if nothing it counts is hit.
+     */
+    @Nullable
+    WorldRef raycast(RayDirection direction, double distance, RayTarget target);
 
     /** Puts a line in the chat of players near the vehicle (and the server log). */
     void print(String message);

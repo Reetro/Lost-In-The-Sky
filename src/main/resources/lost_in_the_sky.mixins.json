@@ -16,7 +16,9 @@
     "ControlledContraptionGraceMixin",
     "MountedCannonGraceMixin",
     "AutocannonCasingMixin",
-    "BigCannonFreeShotMixin"
+    "BigCannonFreeShotMixin",
+    "GearshiftPoweredMixin",
+    "AnalogLeverAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

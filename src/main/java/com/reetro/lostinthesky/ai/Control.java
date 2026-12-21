@@ -15,10 +15,35 @@ final class Control {
     double learnedSpeed;
     /** The share of its speed the vehicle lost while this was tried on the move. */
     double slows;
+    /**
+     * Its setting is a speed, not a position: what it moves stays where it's left (a surface on a swivel bearing turned
+     * by a shaft, or by a key held down). {@link #effect} is then per unit of {@link #position}.
+     */
+    boolean integrates;
     boolean learned;
+    /** For a control that {@link #integrates}: how far it has moved what it moves (value x seconds), as far as the AI can tell. */
+    double position;
+    /** How far from the middle it was seen to work (value x seconds): it's never moved farther. */
+    double range = 1.0;
+    /**
+     * A one-way control that {@link #integrates}, paired with another that moves the same thing back (two keys on one
+     * swivel): steered together as one control that goes both ways. Found by {@link Pilot#survey}, never saved.
+     */
+    @org.jetbrains.annotations.Nullable
+    Control partner;
+    /** The one of a pair that's steered; its partner just follows. */
+    boolean leads;
+
+    /**
+     * A speed controller's top speed (RPM), lowered when asking for more stalled its power source; -1 for Create's
+     * maximum. Saved with it.
+     */
+    int speedLimit = -1;
 
     /** What the AI wants it at. */
     double value;
+    /** What it was last really set to (controls are only set every few ticks), which is what moves a surface. */
+    double sent;
     /** Where it has got to, as far as the AI can tell. */
     double actual;
 
@@ -30,6 +55,17 @@ final class Control {
         int power = (int) Math.clamp(Math.round(wanted + carry), 0L, 15L);
         carry = Math.clamp(carry + wanted - power, -0.5, 0.5);
         return power;
+    }
+
+    /**
+     * Whether a key (only down or up) should be down now: down for the share of the time that's wanted, so it works
+     * partway on average, like a swivel turned a little at a time.
+     */
+    boolean pressed() {
+        double wanted = Math.clamp(value, 0.0, 1.0);
+        boolean down = wanted + carry >= 0.5;
+        carry = Math.clamp(carry + wanted - (down ? 1.0 : 0.0), -0.5, 0.5);
+        return down;
     }
 
     Control(double min) {
@@ -55,11 +91,24 @@ final class Control {
         lag = 0.3;
         learnedSpeed = 0.0;
         slows = 0.0;
+        integrates = false;
+        position = 0.0;
+        range = 1.0;
+        partner = null;
+        leads = false;
         learned = false;
     }
 
     void advance(double dt) {
         actual += (value - actual) * Math.min(1.0, dt / Math.max(lag, dt));
+        if (integrates) {
+            position += sent * dt;
+        }
+    }
+
+    /** Where what it moves is now, counting its partner moving it back. */
+    double netPosition() {
+        return partner == null ? position : position - partner.position;
     }
 
     /** What it does at the speed the vehicle is going. */

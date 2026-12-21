@@ -60,10 +60,9 @@ public final class AiLinkClient {
         }
         activePos = payload.controller();
         candidates = List.copyOf(payload.candidates());
-        if (player != null) {
-            player.displayClientMessage(Component.translatable(candidates.isEmpty()
-                    ? "message.lost_in_the_sky.ai_controller.link_none"
-                    : "message.lost_in_the_sky.ai_controller.link_start", candidates.size()), true);
+        if (player != null && !candidates.isEmpty()) {
+            player.displayClientMessage(Component.translatable("message.lost_in_the_sky.ai_controller.link_start",
+                    candidates.size()), true);
         }
     }
 

@@ -1,7 +1,5 @@
 {
   "values": [
-    "lost_in_the_sky:ai_controller",
-    "lost_in_the_sky:ai_speed_controller",
-    "lost_in_the_sky:ai_redstone_emitter"
+    "lost_in_the_sky:ai_controller"
   ]
 }

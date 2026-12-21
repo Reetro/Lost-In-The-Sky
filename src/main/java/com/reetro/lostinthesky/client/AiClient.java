@@ -31,6 +31,5 @@ public final class AiClient {
     @SubscribeEvent
     public static void onRegisterRenderers(EntityRenderersEvent.RegisterRenderers event) {
         event.registerBlockEntityRenderer(AiBlocks.AI_CONTROLLER_BE.get(), AiControllerRenderer::new);
-        event.registerBlockEntityRenderer(AiBlocks.AI_SPEED_CONTROLLER_BE.get(), AiSpeedControllerRenderer::new);
     }
 }

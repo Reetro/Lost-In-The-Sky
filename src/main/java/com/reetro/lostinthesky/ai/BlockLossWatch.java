@@ -51,7 +51,7 @@ public final class BlockLossWatch {
         if (old.isAir()) {
             return;
         }
-        boolean aiBlock = old.getBlock() instanceof AiRedstoneEmitterBlock || old.getBlock() instanceof AiControllerBlock;
+        boolean aiBlock = old.getBlock() instanceof AiControllerBlock;
         if (!aiBlock && !watched(level, pos)) {
             return;
         }

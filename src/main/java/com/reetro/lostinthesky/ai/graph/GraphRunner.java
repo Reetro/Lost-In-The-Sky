@@ -216,6 +216,12 @@ public final class GraphRunner {
         }
 
         @Override
+        @Nullable
+        public WorldRef raycast(RayDirection direction, double distance, RayTarget target) {
+            return ai.raycast(direction, distance, target);
+        }
+
+        @Override
         public void print(String message) {
             ai.print(message);
         }

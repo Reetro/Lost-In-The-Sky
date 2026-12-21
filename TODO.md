@@ -357,6 +357,15 @@ Goal: right-click an AI Controller to open a node editor and program its AI as a
 
 `GraphDefinition` (data: nodes, children, params, positions, variables) -> `GraphCompiler` -> a behavior tree per controller, run by `AiBrain`. The editor only changes the data. `Pilot`, `PathFollower`, `ControlLearner` and linking don't change.
 
+## Planes (Justin, 2026-12-20)
+
+Done: the air test, tilting/banking, minimum speed and circling (see AGENTS.md). Next:
+- [ ] Try it in game with a real plane, and save it as `lost_in_the_sky:test_plane` for headless tests.
+- [ ] Surfaces on one-way keys: after a key moves a surface it can't undo, find its partner straight away (no settling in between) and press it as long.
+- [ ] Spring-loaded swivels (Torsion Spring): learn how fast the surface springs back and let the kept position decay with it.
+- [ ] Take-off and landing (Justin wants these as nodes later): a run along the ground at full push until past its min speed, then climb; landing: line up, sink on a shallow slope at ~1.2x min speed, cut the push on touching down.
+- [ ] Paths fitted to its turn radius and climb angle (arcs at corners, no steep cruise climbs) for things that can't stop.
+
 ## Decisions (Justin, 2026-11-30)
 - [X] Behavior tree only, or Blueprint-style logic wires too? (Needed before step 1. Recommended: tree only, with variables; logic wires about double the work.)
   - We need logic with variables so blueprint style logic

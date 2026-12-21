@@ -55,26 +55,6 @@ public final class AiBlocks {
 
     public static final DeferredItem<BlockItem> AI_CONTROLLER_ITEM = ITEMS.registerSimpleBlockItem(AI_CONTROLLER, new Item.Properties());
 
-    public static final DeferredBlock<AiSpeedControllerBlock> AI_SPEED_CONTROLLER = BLOCKS.register("ai_speed_controller",
-            () -> new AiSpeedControllerBlock(BlockBehaviour.Properties.of()
-                    .mapColor(MapColor.TERRACOTTA_YELLOW)
-                    .strength(3.0F, 6.0F)
-                    .sound(SoundType.METAL)
-                    .requiresCorrectToolForDrops()));
-
-    public static final DeferredItem<BlockItem> AI_SPEED_CONTROLLER_ITEM =
-            ITEMS.registerSimpleBlockItem(AI_SPEED_CONTROLLER, new Item.Properties());
-
-    public static final DeferredBlock<AiRedstoneEmitterBlock> AI_REDSTONE_EMITTER = BLOCKS.register("ai_redstone_emitter",
-            () -> new AiRedstoneEmitterBlock(BlockBehaviour.Properties.of()
-                    .mapColor(MapColor.COLOR_RED)
-                    .strength(3.0F, 6.0F)
-                    .sound(SoundType.METAL)
-                    .requiresCorrectToolForDrops()));
-
-    public static final DeferredItem<BlockItem> AI_REDSTONE_EMITTER_ITEM =
-            ITEMS.registerSimpleBlockItem(AI_REDSTONE_EMITTER, new Item.Properties());
-
     private static final DeferredRegister.DataComponents COMPONENTS =
             DeferredRegister.createDataComponents(Registries.DATA_COMPONENT_TYPE, LostInTheSky.MODID);
 
@@ -94,12 +74,6 @@ public final class AiBlocks {
             BLOCK_ENTITIES.register("ai_controller", () -> BlockEntityType.Builder.of(
                     (pos, state) -> new AiControllerBlockEntity(AiBlocks.AI_CONTROLLER_BE.get(), pos, state), AI_CONTROLLER.get()).build(null));
 
-    @SuppressWarnings("DataFlowIssue")
-    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<AiSpeedControllerBlockEntity>> AI_SPEED_CONTROLLER_BE =
-            BLOCK_ENTITIES.register("ai_speed_controller", () -> BlockEntityType.Builder.of(
-                    (pos, state) -> new AiSpeedControllerBlockEntity(AiBlocks.AI_SPEED_CONTROLLER_BE.get(), pos, state),
-                    AI_SPEED_CONTROLLER.get()).build(null));
-
     public static final DeferredHolder<MenuType<?>, MenuType<AiControllerMenu>> AI_CONTROLLER_MENU =
             MENUS.register("ai_controller", () -> IMenuTypeExtension.create(AiControllerMenu::new));
 
@@ -110,8 +84,6 @@ public final class AiBlocks {
                     .icon(() -> AI_CONTROLLER_ITEM.get().getDefaultInstance())
                     .displayItems((parameters, output) -> {
                         output.accept(AI_CONTROLLER_ITEM.get());
-                        output.accept(AI_SPEED_CONTROLLER_ITEM.get());
-                        output.accept(AI_REDSTONE_EMITTER_ITEM.get());
                         output.accept(AI_REMOTE.get());
                     })
                     .build());
@@ -151,6 +123,9 @@ public final class AiBlocks {
                 (payload, context) -> AiPathClient.handle(payload));
         registrar.playToClient(CollisionShapePayload.TYPE, CollisionShapePayload.STREAM_CODEC,
                 (payload, context) -> com.reetro.lostinthesky.client.CollisionShapeClient.handle(payload));
+        registrar.playToClient(com.reetro.lostinthesky.network.RaycastLinePayload.TYPE,
+                com.reetro.lostinthesky.network.RaycastLinePayload.STREAM_CODEC,
+                (payload, context) -> com.reetro.lostinthesky.client.CollisionShapeClient.handleRay(payload));
         registrar.playToClient(LiveGraphPayload.TYPE, LiveGraphPayload.STREAM_CODEC,
                 (payload, context) -> com.reetro.lostinthesky.client.graph.GraphScreen.live(payload));
         registrar.playToServer(SaveGraphPayload.TYPE, SaveGraphPayload.STREAM_CODEC, GraphSaving::handle);

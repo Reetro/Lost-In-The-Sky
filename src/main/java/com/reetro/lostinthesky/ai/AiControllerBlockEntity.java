@@ -35,7 +35,7 @@ import org.jetbrains.annotations.Nullable;
 
 /**
  * Drives whatever it's built into. This is only the block: {@link AiBrain} runs it, by its graph, and {@link AiVehicle}
- * does it, with the controls linked to it ({@link AiRedstoneEmitterBlock}s and {@link AiSpeedControllerBlockEntity}s).
+ * does it, with the controls linked to it (Create parts, see {@link CreateControls}).
  * Needs rotation at its front to run; without it, or off, its controls go to zero.
  */
 public class AiControllerBlockEntity extends KineticBlockEntity implements BlockEntitySubLevelActor, MenuProvider {

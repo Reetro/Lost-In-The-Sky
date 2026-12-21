@@ -258,6 +258,87 @@ public final class AiBrain implements AiContext {
     /** Sub-level id -> {game time checked, 1 if a vehicle}. Shared by every controller in the game. */
     private static final java.util.Map<java.util.UUID, long[]> VEHICLES = new java.util.concurrent.ConcurrentHashMap<>();
 
+    /** The longest ray a Raycast node casts, in blocks. */
+    private static final double MAX_RAY = 256.0;
+
+    @Override
+    @Nullable
+    public WorldRef raycast(com.reetro.lostinthesky.ai.graph.RayDirection direction, double distance,
+            com.reetro.lostinthesky.ai.graph.RayTarget target) {
+        double length = Math.clamp(distance, 0.0, MAX_RAY);
+        Vector3d middle = vehicle.middlePosition();
+        Vector3d along = vehicle.worldDirection(direction).normalize(length);
+        net.minecraft.world.phys.Vec3 from = new net.minecraft.world.phys.Vec3(middle.x, middle.y, middle.z);
+        net.minecraft.world.phys.Vec3 to = from.add(along.x, along.y, along.z);
+        if (length <= 0.0) {
+            return null;
+        }
+        // Blocks, through Sable's clip (it sees other sub-levels too), not counting this vehicle or what's joined to it.
+        SubLevel own = vehicle.subLevel();
+        java.util.Collection<SubLevel> joined = own == null ? List.of() : SubLevelHelper.getConnectedChain(own);
+        net.minecraft.world.level.ClipContext clip = new net.minecraft.world.level.ClipContext(from, to,
+                net.minecraft.world.level.ClipContext.Block.COLLIDER, net.minecraft.world.level.ClipContext.Fluid.NONE,
+                net.minecraft.world.phys.shapes.CollisionContext.empty());
+        if (own != null) {
+            var extension = (dev.ryanhcode.sable.mixinterface.clip_overwrite.ClipContextExtension) clip;
+            extension.sable$setIgnoredSubLevel(own);
+            extension.sable$setSubLevelIgnoring(ship -> ship == own || joined.contains(ship));
+        }
+        net.minecraft.world.phys.BlockHitResult block = level().clip(clip);
+        boolean blocked = block.getType() != net.minecraft.world.phys.HitResult.Type.MISS;
+        double blockDistance = blocked ? block.getLocation().distanceTo(from) : length;
+        net.minecraft.world.phys.Vec3 end = blocked ? block.getLocation() : to;
+        WorldRef found = null;
+        switch (target) {
+            case BLOCK -> found = blocked ? WorldRef.block(block.getBlockPos().getX(), block.getBlockPos().getY(), block.getBlockPos().getZ()) : null;
+            case VEHICLE -> {
+                SubLevel ship = blocked ? Sable.HELPER.getContaining(level(), block.getBlockPos()) : null;
+                found = ship != null && ship != own && !joined.contains(ship) && isVehicle(ship) ? vehicleRef(ship) : null;
+            }
+            default -> {
+                EntityFilter filter = switch (target) {
+                    case PLAYER -> EntityFilter.PLAYER;
+                    case FRIENDLY_MOB -> EntityFilter.FRIENDLY_MOB;
+                    case HOSTILE_MOB -> EntityFilter.HOSTILE_MOB;
+                    default -> EntityFilter.ENTITY;
+                };
+                LivingEntity nearest = null;
+                double best = blockDistance;
+                AABB area = new AABB(from, end).inflate(1.0);
+                for (LivingEntity entity : level().getEntitiesOfClass(LivingEntity.class, area, LivingEntity::isAlive)) {
+                    if (entity instanceof Player player && player.isSpectator() || !matches(entity, filter) || vehicle.carries(entity)) {
+                        continue;
+                    }
+                    var at = entity.getBoundingBox().inflate(0.3).clip(from, end);
+                    if (at.isPresent() && at.get().distanceTo(from) < best) {
+                        best = at.get().distanceTo(from);
+                        nearest = entity;
+                    }
+                }
+                if (nearest != null) {
+                    found = WorldRef.entity(nearest.getUUID(), nearest.getName().getString());
+                    end = from.add(along.x * best / length, along.y * best / length, along.z * best / length);
+                } else if (target == com.reetro.lostinthesky.ai.graph.RayTarget.ANYTHING && blocked) {
+                    SubLevel ship = Sable.HELPER.getContaining(level(), block.getBlockPos());
+                    found = ship != null && ship != own && !joined.contains(ship) && isVehicle(ship) ? vehicleRef(ship)
+                            : WorldRef.block(block.getBlockPos().getX(), block.getBlockPos().getY(), block.getBlockPos().getZ());
+                }
+            }
+        }
+        CollisionDebug.showRay(level(), pos(), from, to, found == null ? null : end);
+        return found;
+    }
+
+    /** Another vehicle, as the block in the middle of its plot (which {@link #locate} follows), named if it has a name. */
+    private static WorldRef vehicleRef(SubLevel ship) {
+        BoundingBox3ic plot = ship.getPlot().getBoundingBox();
+        WorldRef middle = WorldRef.block((plot.minX() + plot.maxX()) / 2, (plot.minY() + plot.maxY()) / 2,
+                (plot.minZ() + plot.maxZ()) / 2);
+        String name = ship.getName();
+        return name == null || name.isBlank() ? middle
+                : new WorldRef(WorldRef.Kind.BLOCK, null, middle.x(), middle.y(), middle.z(), name);
+    }
+
     /** It has a vehicle part on board (see {@link #VEHICLE_PARTS}). */
     private boolean isVehicle(SubLevel ship) {
         long now = level().getGameTime();

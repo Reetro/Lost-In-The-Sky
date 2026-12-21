@@ -7,7 +7,8 @@ import org.joml.Vector3dc;
 
 /**
  * Finds a path for a ship and says what to steer for next: a point a little way along it. Looks for a new path as the
- * target moves, the world changes or the ship gets pushed off it, and asks for brakes when it's about to hit something.
+ * target moves, the ship gets pushed off it, every few seconds, and whenever a fresh look at the world (each new grid)
+ * finds the way ahead blocked or something in its way; asks for brakes when it's about to hit something.
  * Plain Java, so it can be simulated standalone. Call {@link #update} once per game tick.
  */
 final class PathFollower {
@@ -36,11 +37,34 @@ final class PathFollower {
     record Orders(Vector3d point, double range, boolean careful, boolean brake, double speed, boolean stop, double runway) {
     }
 
+    /** What a check of the way ahead found, for {@code /shippath}. Saved in the payload by ordinal: only add at the end. */
+    enum ProbeResult {
+        /** Clear with room to spare. */
+        CLEAR,
+        /** Clear, but within the margin: slows down. */
+        TIGHT,
+        /** It would get closer into something: brakes and looks for a new path. */
+        DANGER,
+        /** A leg of the path is blocked on a fresh look at the world: looks for a new path. */
+        BLOCKED
+    }
+
+    /** A swept check of the whole ship from one point to another (both for the middle of the ship). */
+    record Probe(Vector3d from, Vector3d to, ProbeResult result) {
+    }
+
+    /** How long a blocked leg found by {@link #look} stays in {@link #probes}. */
+    private static final int BLOCKED_SHOWN_TICKS = 40;
+
     @Nullable
     private PathSearch search;
-    /** The last finished search: its grid answers "is this clear". */
+    /** Answers "is this clear": the last finished search, or a fresh one on each new grid, so it sees the world as it is. */
     @Nullable
     private PathSearch map;
+    @Nullable
+    private PathSearch.Grid seen;
+    /** The path was found without the margin, so check it the same way. */
+    private boolean pathSqueezed;
     private Vector3d searchGoal = new Vector3d();
     private List<Vector3d> path = List.of();
     private Vector3d pathGoal = new Vector3d();
@@ -51,10 +75,21 @@ final class PathFollower {
     private boolean squeezing;
     private boolean danger;
     private double speed = TIGHT_SPEED;
+    @Nullable
+    private Probe ahead;
+    @Nullable
+    private Probe blocked;
+    private int blockedTick;
+    /** The size of ship the checks were for. */
+    private double radius;
+    private double halfHeight;
 
     void reset() {
         search = null;
         map = null;
+        seen = null;
+        ahead = null;
+        blocked = null;
         path = List.of();
         danger = false;
     }
@@ -62,6 +97,39 @@ final class PathFollower {
     /** The corners still to come, ending where the path does. Empty until there is one. */
     List<Vector3d> remaining() {
         return path.size() < 2 ? path : path.subList(Math.min(leg + 1, path.size() - 1), path.size());
+    }
+
+    /** The latest checks of the way ahead: where its motion takes it soon, and a leg found blocked lately. */
+    List<Probe> probes() {
+        List<Probe> result = new java.util.ArrayList<>(2);
+        if (ahead != null) {
+            result.add(ahead);
+        }
+        if (blocked != null && tick - blockedTick <= BLOCKED_SHOWN_TICKS) {
+            result.add(blocked);
+        }
+        return result;
+    }
+
+    /** For {@code /shipai}: the path and the latest checks. */
+    String describe() {
+        StringBuilder text = new StringBuilder(map == null ? "no path" : (reached ? "path" : "no way all the way")
+                + ", leg " + leg + " of " + Math.max(0, path.size() - 1) + (pathSqueezed ? ", squeezed" : "")
+                + (ahead == null ? "" : ", solid cells touching it " + map.touchingAt(ahead.from())));
+        for (Probe probe : probes()) {
+            text.append(String.format(java.util.Locale.ROOT, ", check %s %.0f blocks", probe.result().name().toLowerCase(java.util.Locale.ROOT),
+                    probe.from().distance(probe.to())));
+        }
+        return text.toString();
+    }
+
+    /** The radius of the ship the checks were for, without the margin. */
+    double radius() {
+        return radius;
+    }
+
+    double halfHeight() {
+        return halfHeight;
     }
 
     /** True if the last search found no way all the way there. */
@@ -73,11 +141,17 @@ final class PathFollower {
                   boolean flat) {
         age++;
         tick++;
+        this.radius = radius;
+        this.halfHeight = halfHeight;
         if (flat) {
             // Height means nothing to it, and changes with the ground: work at the height the path was made.
             at = new Vector3d(at.x(), path.isEmpty() ? at.y() : path.getFirst().y, at.z());
         }
         boolean moved = pathGoal.distance(goal) > 6.0;
+        if (grid != seen) {
+            seen = grid;
+            look(grid, at, goal, range, radius, halfHeight, flat);
+        }
         if (search == null && (map == null || age > REPLAN_TICKS || moved && age > 10 || offPath(at))) {
             searchGoal = new Vector3d(goal);
             search = new PathSearch(grid, at, searchGoal, range, radius, halfHeight, flat, false);
@@ -93,9 +167,10 @@ final class PathFollower {
             }
             map = search;
             // Keep a path that still works: starting over each time would restart it on the first leg.
-            boolean keep = reached && search.reached() && pathGoal.distance(searchGoal) <= 6.0 && !offPath(at) && stillClear();
+            boolean keep = reached && search.reached() && pathGoal.distance(searchGoal) <= 6.0 && !offPath(at) && stillClear(at);
             if (!keep) {
                 path = search.path();
+                pathSqueezed = squeezing;
                 reached = search.reached();
                 pathGoal = searchGoal;
                 leg = 0;
@@ -112,8 +187,14 @@ final class PathFollower {
     private Orders steer(Vector3dc at, Vector3dc velocity, Vector3dc goal, double range, boolean flat) {
         if (tick % CHECK_TICKS == 0) {
             Vector3d soon = new Vector3d(velocity).mul(STOP_TIME + Math.max(0.0, velocity.length() - EASY_SPEED) * MORE_TIME).add(at);
+            boolean was = danger;
             danger = velocity.lengthSquared() > 0.25 && map.worse(at, soon);
             speed = map.clear(at, soon) ? Double.POSITIVE_INFINITY : TIGHT_SPEED;
+            ahead = new Probe(new Vector3d(at), soon,
+                    danger ? ProbeResult.DANGER : speed == TIGHT_SPEED ? ProbeResult.TIGHT : ProbeResult.CLEAR);
+            if (danger && !was) {
+                replan();
+            }
         }
         // Close enough to a corner is there: engines stop short of a point, so it may never quite reach it.
         while (leg < path.size() - 2 && path.get(leg + 1).distance(at) <= Math.max(4, map.cell) + 1.0
@@ -188,6 +269,38 @@ final class PathFollower {
         return new Orders(point, deadEnd ? map.cell * 2.0 : 1.0, true, danger || wrongHeight, speed, deadEnd, runway);
     }
 
+    /**
+     * A new grid: the world may have changed since the path was found (a new build, another ship, chunks loaded). Checks
+     * the rest of the path on it, and keeps it as the map so the checks while steering see it too.
+     */
+    private void look(PathSearch.Grid grid, Vector3dc at, Vector3dc goal, double range, double radius, double halfHeight, boolean flat) {
+        if (map == null || path.size() < 2) {
+            return;
+        }
+        map = new PathSearch(grid, at, goal, range, radius, halfHeight, flat, pathSqueezed);
+        // Without the margin, and from where it is only if it would get closer into something: a path that's near
+        // something on purpose shouldn't be thrown away every time.
+        Vector3d next = path.get(Math.min(leg + 1, path.size() - 1));
+        Probe found = map.worse(at, next) ? new Probe(new Vector3d(at), new Vector3d(next), ProbeResult.BLOCKED) : null;
+        for (int i = leg + 1; i < path.size() - 1 && found == null; i++) {
+            if (!map.clearTight(path.get(i), path.get(i + 1))) {
+                found = new Probe(new Vector3d(path.get(i)), new Vector3d(path.get(i + 1)), ProbeResult.BLOCKED);
+            }
+        }
+        if (found != null) {
+            blocked = found;
+            blockedTick = tick;
+            replan();
+        }
+    }
+
+    /** Look for a new path now (once the one running, if any, is done). */
+    private void replan() {
+        if (age > 10) {
+            age = REPLAN_TICKS + 1;
+        }
+    }
+
     /** Whether the whole ship would clear the corner it's coming to if it made for the next leg now. */
     private boolean mayTurn(Vector3dc at) {
         Vector3d corner = path.get(leg + 1);
@@ -198,8 +311,11 @@ final class PathFollower {
         return map.clear(at, point) || corner.distance(at) <= map.cell * 0.5 + 1.0 && !map.worse(at, point);
     }
 
-    /** Whether the rest of the path is clear on the newest map. */
-    private boolean stillClear() {
+    /** Whether the rest of the path, the leg it's on too, is clear on the newest map. */
+    private boolean stillClear(Vector3dc at) {
+        if (path.size() < 2 || map.worse(at, path.get(leg + 1))) {
+            return false;
+        }
         for (int i = leg + 1; i < path.size() - 1; i++) {
             if (!map.clear(path.get(i), path.get(i + 1))) {
                 return false;

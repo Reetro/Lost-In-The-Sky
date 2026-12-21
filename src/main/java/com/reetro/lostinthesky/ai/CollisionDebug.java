@@ -59,6 +59,20 @@ public final class CollisionDebug {
         VIEWERS.remove(event.getEntity().getUUID());
     }
 
+    /** Sends a Raycast node's line to whoever is watching nearby: where it went, and where it hit (null: nothing). */
+    static void showRay(ServerLevel level, BlockPos controller, Vec3 from, Vec3 to, @org.jetbrains.annotations.Nullable Vec3 hit) {
+        if (VIEWERS.isEmpty()) {
+            return;
+        }
+        com.reetro.lostinthesky.network.RaycastLinePayload payload = new com.reetro.lostinthesky.network.RaycastLinePayload(
+                controller, from, to, hit != null, hit == null ? to : hit);
+        for (ServerPlayer player : level.players()) {
+            if (VIEWERS.contains(player.getUUID()) && player.distanceToSqr(from) <= RANGE * RANGE) {
+                PacketDistributor.sendToPlayer(player, payload);
+            }
+        }
+    }
+
     /** Sends a shape to whoever is watching nearby, to be drawn as lines. Called by Collision nodes whenever they look. */
     static void show(ServerLevel level, BlockPos controller, Vector3dc center, boolean sphere, Vector3dc size) {
         if (VIEWERS.isEmpty()) {
