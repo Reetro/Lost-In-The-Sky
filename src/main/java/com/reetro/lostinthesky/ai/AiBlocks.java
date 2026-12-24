@@ -74,6 +74,24 @@ public final class AiBlocks {
             BLOCK_ENTITIES.register("ai_controller", () -> BlockEntityType.Builder.of(
                     (pos, state) -> new AiControllerBlockEntity(AiBlocks.AI_CONTROLLER_BE.get(), pos, state), AI_CONTROLLER.get()).build(null));
 
+    /** An autocannon ammo container that never runs out (see {@link EndlessAmmo}). Not in the creative tab: /give, or
+     * {@code /spawnship} puts it in place of creative containers. */
+    public static final DeferredBlock<EndlessAmmo.EndlessBlock> ENDLESS_AMMO = BLOCKS.register("endless_ammo_container",
+            () -> new EndlessAmmo.EndlessBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.COLOR_PURPLE)
+                    .strength(2.0F, 6.0F)
+                    .sound(SoundType.NETHERITE_BLOCK)
+                    .noOcclusion()));
+
+    public static final DeferredItem<EndlessAmmo.EndlessItem> ENDLESS_AMMO_ITEM = ITEMS.register("endless_ammo_container",
+            () -> new EndlessAmmo.EndlessItem(ENDLESS_AMMO.get(), new Item.Properties().stacksTo(1)));
+
+    @SuppressWarnings("DataFlowIssue")
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<rbasamoyai.createbigcannons.munitions.autocannon.ammo_container.AutocannonAmmoContainerBlockEntity>> ENDLESS_AMMO_BE =
+            BLOCK_ENTITIES.register("endless_ammo_container", () -> BlockEntityType.Builder.of(
+                    (pos, state) -> new rbasamoyai.createbigcannons.munitions.autocannon.ammo_container.AutocannonAmmoContainerBlockEntity(
+                            AiBlocks.ENDLESS_AMMO_BE.get(), pos, state), ENDLESS_AMMO.get()).build(null));
+
     public static final DeferredHolder<MenuType<?>, MenuType<AiControllerMenu>> AI_CONTROLLER_MENU =
             MENUS.register("ai_controller", () -> IMenuTypeExtension.create(AiControllerMenu::new));
 

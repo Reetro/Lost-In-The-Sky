@@ -139,9 +139,15 @@ final class GunAiming {
      * Never true off a ship. Only this vehicle: anything joined to it isn't checked.
      */
     static boolean hitsOwnShip(Level level, BlockPos mount, Vector3dc from, Vector3dc direction, double distance) {
+        return ownShipInTheWay(level, mount, from, direction, distance) != null;
+    }
+
+    /** What of its own vehicle a shot that way would hit first (for {@code /shipai}), or null if nothing. */
+    @org.jetbrains.annotations.Nullable
+    static String ownShipInTheWay(Level level, BlockPos mount, Vector3dc from, Vector3dc direction, double distance) {
         SubLevel ship = ship(level, mount);
         if (ship == null || direction.lengthSquared() < 1.0E-8) {
-            return false;
+            return null;
         }
         Vector3d dir = new Vector3d(direction).normalize();
         var bounds = ship.getPlot().getBoundingBox();
@@ -153,7 +159,7 @@ final class GunAiming {
         Vec3 end = start.add(dir.x * length, dir.y * length, dir.z * length);
         var leaves = plot.clip(end, start); // where the line, coming back, enters the plot: as far as it needs looking
         if (!plot.contains(start)) {
-            return false;
+            return null;
         }
         double inside = leaves.map(exit -> exit.distanceTo(start)).orElse(length);
         for (double along = 0.5; along <= inside; along += SHOT_STEP) {
@@ -172,27 +178,44 @@ final class GunAiming {
                 var wide = box.move(pos).inflate(SHOT_MARGIN);
                 if (wide.contains(point) || wide.clip(point, point.add(dir.x * SHOT_STEP, dir.y * SHOT_STEP,
                         dir.z * SHOT_STEP)).isPresent()) {
-                    return true;
+                    return net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath()
+                            + " at " + pos.subtract(mount).toShortString() + " from the mount, " + Math.round(along) + " blocks along";
                 }
             }
         }
-        // Contraptions on it (propeller blades, other guns), which aren't blocks.
+        // Contraptions on it (propeller blades, other guns), which aren't blocks: by their own blocks, not their
+        // bounding box, which covers all the room they swing through (2026-12-21: two cannons side by side each
+        // counted the other's box as in the way, and neither ever fired).
         Vec3 stop = start.add(dir.x * inside, dir.y * inside, dir.z * inside);
         PitchOrientedContraptionEntity own = cannon(level, mount);
+        Vec3 first = start.add(dir.x * 0.5, dir.y * 0.5, dir.z * 0.5);
         for (var entity : level.getEntitiesOfClass(com.simibubi.create.content.contraptions.AbstractContraptionEntity.class,
                 new net.minecraft.world.phys.AABB(start, stop).inflate(1.0))) {
-            if (entity != own && entity.getBoundingBox().inflate(SHOT_MARGIN).clip(start.add(dir.x * 0.5, dir.y * 0.5,
-                    dir.z * 0.5), stop).isPresent()) {
-                return true;
+            if (entity == own || entity.getContraption() == null
+                    || entity.getBoundingBox().inflate(SHOT_MARGIN).clip(first, stop).isEmpty()) {
+                continue;
+            }
+            for (BlockPos local : entity.getContraption().getBlocks().keySet()) {
+                Vec3 at = entity.toGlobalVector(Vec3.atCenterOf(local), 0.0F);
+                if (new net.minecraft.world.phys.AABB(at, at).inflate(0.5 + SHOT_MARGIN).clip(first, stop).isPresent()) {
+                    return "moving part " + entity.getType().builtInRegistryHolder().key().location().getPath()
+                            + " (" + entity.getContraption().getBlocks().get(local).state().getBlock().getName().getString() + ")";
+                }
             }
         }
-        return false;
+        return null;
     }
 
     /** Whether the cannon on this mount, pointing where it does now, would hit its own vehicle. */
     static boolean pointsAtOwnShip(Level level, BlockPos mount) {
+        return whatBlocksFire(level, mount) != null;
+    }
+
+    /** What of its own vehicle the cannon on this mount would hit, pointing where it does now, or null if nothing. */
+    @org.jetbrains.annotations.Nullable
+    static String whatBlocksFire(Level level, BlockPos mount) {
         Vector3d[] line = lineOfFire(level, mount);
-        return line != null && hitsOwnShip(level, mount, line[0], line[1], 512.0);
+        return line == null ? null : ownShipInTheWay(level, mount, line[0], line[1], 512.0);
     }
 
     /** The middle of the mount in the world. */

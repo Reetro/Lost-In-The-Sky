@@ -151,7 +151,7 @@
   "node.lost_in_the_sky.collision.branch.leave": "On Leave",
   "node.lost_in_the_sky.raycast": "Raycast",
   "node.lost_in_the_sky.raycast.text": "When something is in a line from it",
-  "node.lost_in_the_sky.raycast.description": "An event: a straight line from the vehicle's middle, Distance blocks long, out of the chosen Direction side (it turns with the vehicle). When something of the Trigger kind comes into the line, the nodes under On Hit run, with it in Hit; when the line is clear again, On Clear runs. Blocks are in the way of everything, so it's a line of sight; the vehicle itself and whoever is aboard don't count. Runs alongside the main tree. /shipcollision draws the line, red up to what it hit.",
+  "node.lost_in_the_sky.raycast.description": "An event: a straight line from the AI Controller, Distance blocks long, out of the chosen Direction side (it turns with the vehicle). When something of the Trigger kind comes into the line, the nodes under On Hit run, with it in Hit; when the line is clear again, On Clear runs. Blocks are in the way of everything, so it's a line of sight; the vehicle itself and whoever is aboard don't count. Runs alongside the main tree. /shipcollision draws the line, red up to what it hit.",
   "node.lost_in_the_sky.raycast.choice.direction": "Direction",
   "node.lost_in_the_sky.raycast.choice.direction.front": "Front",
   "node.lost_in_the_sky.raycast.choice.direction.back": "Back",

@@ -266,7 +266,8 @@ public final class AiBrain implements AiContext {
     public WorldRef raycast(com.reetro.lostinthesky.ai.graph.RayDirection direction, double distance,
             com.reetro.lostinthesky.ai.graph.RayTarget target) {
         double length = Math.clamp(distance, 0.0, MAX_RAY);
-        Vector3d middle = vehicle.middlePosition();
+        // From the controller block's middle (2026-12-20, Justin): a fixed point on the ship that players know.
+        Vector3d middle = vehicle.controllerPosition();
         Vector3d along = vehicle.worldDirection(direction).normalize(length);
         net.minecraft.world.phys.Vec3 from = new net.minecraft.world.phys.Vec3(middle.x, middle.y, middle.z);
         net.minecraft.world.phys.Vec3 to = from.add(along.x, along.y, along.z);

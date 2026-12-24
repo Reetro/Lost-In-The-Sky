@@ -52,7 +52,7 @@ public interface AiContext {
     java.util.List<WorldRef> entitiesInside(boolean sphere, Vector3dc size, EntityFilter filter);
 
     /**
-     * What a straight line from the vehicle's middle, {@code distance} blocks long, hits first: not the vehicle itself,
+     * What a straight line from the AI Controller block's middle, {@code distance} blocks long, hits first: not the vehicle itself,
      * what's joined to it or anyone aboard. Blocks are in the way of everything (it's a line of sight). A block comes
      * back as its position (on another vehicle, its place there, which follows it), an entity as itself, a vehicle as
      * the block in its middle. Null if nothing it counts is hit.

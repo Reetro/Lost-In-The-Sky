@@ -214,14 +214,21 @@ public final class SpawnShipCommand {
         ship.updateLastPose();
         ship.logicalPose().position().set(position.x, position.y, position.z);
 
-        // Every AI Controller on it gets the graph and is switched on.
+        // Every AI Controller on it gets the graph and is switched on; creative ammo containers become endless ones.
         List<AiControllerBlockEntity> controllers = new ArrayList<>();
+        List<BlockPos> ammo = new ArrayList<>();
         var bounds = plot.getBoundingBox();
         for (BlockPos pos : BlockPos.betweenClosed(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(),
                 bounds.maxZ())) {
-            if (level.getBlockEntity(pos) instanceof AiControllerBlockEntity controller) {
+            var entity = level.getBlockEntity(pos);
+            if (entity instanceof AiControllerBlockEntity controller) {
                 controllers.add(controller);
+            } else if (entity != null) {
+                ammo.add(pos.immutable());
             }
+        }
+        for (BlockPos pos : ammo) {
+            EndlessAmmo.replaceCreative(level, pos);
         }
         for (AiControllerBlockEntity controller : controllers) {
             controller.setGraph(graph);

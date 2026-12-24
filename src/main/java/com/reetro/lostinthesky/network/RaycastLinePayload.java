@@ -9,7 +9,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * Server to client: a Raycast node's line, for {@code /shipcollision}. Sent every time it looks (four times a second);
+ * Server to client: a Raycast node's line, for {@code /shipcollision}. Sent every time it looks (every tick);
  * the client drops it if that stops.
  *
  * @param controller its controller (plot position)
