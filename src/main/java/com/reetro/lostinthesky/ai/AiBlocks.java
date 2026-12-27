@@ -146,6 +146,9 @@ public final class AiBlocks {
                 (payload, context) -> com.reetro.lostinthesky.client.CollisionShapeClient.handleRay(payload));
         registrar.playToClient(LiveGraphPayload.TYPE, LiveGraphPayload.STREAM_CODEC,
                 (payload, context) -> com.reetro.lostinthesky.client.graph.GraphScreen.live(payload));
+        registrar.playToClient(com.reetro.lostinthesky.network.AiLearningPayload.TYPE,
+                com.reetro.lostinthesky.network.AiLearningPayload.STREAM_CODEC,
+                (payload, context) -> com.reetro.lostinthesky.client.LearningBarClient.handle(payload));
         registrar.playToServer(SaveGraphPayload.TYPE, SaveGraphPayload.STREAM_CODEC, GraphSaving::handle);
         registrar.playToClient(AiLinkModePayload.TYPE, AiLinkModePayload.STREAM_CODEC,
                 // Only ever runs on the client; the class reference is resolved lazily.

@@ -5,9 +5,14 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.RenderType;
 import org.joml.Matrix4f;
 
-/** Curved wires, drawn as thin quads: GuiGraphics can only fill upright rectangles. */
+/**
+ * Wires from pin to pin, drawn as thin quads: GuiGraphics can only fill upright rectangles. Short ones are straight; once
+ * the ends are {@link #ELBOW_DISTANCE} apart they bend at right angles: out of the first pin the way it faces, across
+ * halfway, then into the other pin.
+ */
 final class Wires {
-    private static final int SEGMENTS = 20;
+    /** In graph units, so it doesn't change with zoom. */
+    static final double ELBOW_DISTANCE = 48.0;
 
     private Wires() {
     }
@@ -16,55 +21,70 @@ final class Wires {
      * From a pin facing right (a port) to one facing left (a variable node). Call {@link GuiGraphics#flush} after the last
      * one, so what's drawn next goes over them.
      */
-    static void draw(GuiGraphics graphics, double x0, double y0, double x3, double y3, float width, int color) {
-        double reach = Math.max(24.0, Math.abs(x3 - x0) * 0.5);
-        curve(graphics, x0, y0, x0 + reach, y0, x3 - reach, y3, x3, y3, width, color);
+    static void draw(GuiGraphics graphics, double x0, double y0, double x1, double y1, float width, int color) {
+        path(graphics, sideways(x0, y0, x1, y1), width, color);
     }
 
     /** From a pin facing down (a node's bottom) to one facing up (another's top). */
-    static void drawDown(GuiGraphics graphics, double x0, double y0, double x3, double y3, float width, int color) {
-        double reach = Math.max(16.0, Math.abs(y3 - y0) * 0.5);
-        curve(graphics, x0, y0, x0, y0 + reach, x3, y3 - reach, x3, y3, width, color);
+    static void drawDown(GuiGraphics graphics, double x0, double y0, double x1, double y1, float width, int color) {
+        path(graphics, down(x0, y0, x1, y1), width, color);
     }
 
     /** How far a point is from a wire drawn with {@link #draw}. */
-    static double distance(double px, double py, double x0, double y0, double x3, double y3) {
-        double reach = Math.max(24.0, Math.abs(x3 - x0) * 0.5);
-        return distance(px, py, x0, y0, x0 + reach, y0, x3 - reach, y3, x3, y3);
+    static double distance(double px, double py, double x0, double y0, double x1, double y1) {
+        return distance(px, py, sideways(x0, y0, x1, y1));
     }
 
     /** How far a point is from a wire drawn with {@link #drawDown}. */
-    static double distanceDown(double px, double py, double x0, double y0, double x3, double y3) {
-        double reach = Math.max(16.0, Math.abs(y3 - y0) * 0.5);
-        return distance(px, py, x0, y0, x0, y0 + reach, x3, y3 - reach, x3, y3);
+    static double distanceDown(double px, double py, double x0, double y0, double x1, double y1) {
+        return distance(px, py, down(x0, y0, x1, y1));
     }
 
     /** Any of a wire drawn with {@link #draw} is in the box. */
-    static boolean touches(double left, double top, double right, double bottom, double x0, double y0, double x3, double y3) {
-        double reach = Math.max(24.0, Math.abs(x3 - x0) * 0.5);
-        return touches(left, top, right, bottom, x0, y0, x0 + reach, y0, x3 - reach, y3, x3, y3);
+    static boolean touches(double left, double top, double right, double bottom, double x0, double y0, double x1, double y1) {
+        return touches(left, top, right, bottom, sideways(x0, y0, x1, y1));
     }
 
     /** Any of a wire drawn with {@link #drawDown} is in the box. */
-    static boolean touchesDown(double left, double top, double right, double bottom, double x0, double y0, double x3, double y3) {
-        double reach = Math.max(16.0, Math.abs(y3 - y0) * 0.5);
-        return touches(left, top, right, bottom, x0, y0, x0, y0 + reach, x3, y3 - reach, x3, y3);
+    static boolean touchesDown(double left, double top, double right, double bottom, double x0, double y0, double x1, double y1) {
+        return touches(left, top, right, bottom, down(x0, y0, x1, y1));
     }
 
-    private static boolean touches(double left, double top, double right, double bottom, double x0, double y0, double x1,
-                                   double y1, double x2, double y2, double x3, double y3) {
-        double lastX = x0;
-        double lastY = y0;
-        for (int i = 1; i <= SEGMENTS; i++) {
-            double t = (double) i / SEGMENTS;
-            double u = 1.0 - t;
-            double x = u * u * u * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3;
-            double y = u * u * u * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3;
-            if (segmentTouches(left, top, right, bottom, lastX, lastY, x, y)) {
+    private static boolean elbowed(double x0, double y0, double x1, double y1) {
+        return Math.hypot(x1 - x0, y1 - y0) >= ELBOW_DISTANCE;
+    }
+
+    /** Corner points, x and y in turn: right, up or down halfway across, right. */
+    private static double[] sideways(double x0, double y0, double x1, double y1) {
+        if (!elbowed(x0, y0, x1, y1)) {
+            return new double[]{x0, y0, x1, y1};
+        }
+        double middle = (x0 + x1) * 0.5;
+        return new double[]{x0, y0, middle, y0, middle, y1, x1, y1};
+    }
+
+    /** Corner points, x and y in turn: down, across halfway down, down. */
+    private static double[] down(double x0, double y0, double x1, double y1) {
+        if (!elbowed(x0, y0, x1, y1)) {
+            return new double[]{x0, y0, x1, y1};
+        }
+        double middle = (y0 + y1) * 0.5;
+        return new double[]{x0, y0, x0, middle, x1, middle, x1, y1};
+    }
+
+    private static double distance(double px, double py, double[] points) {
+        double best = Double.MAX_VALUE;
+        for (int i = 2; i < points.length; i += 2) {
+            best = Math.min(best, segmentDistance(px, py, points[i - 2], points[i - 1], points[i], points[i + 1]));
+        }
+        return best;
+    }
+
+    private static boolean touches(double left, double top, double right, double bottom, double[] points) {
+        for (int i = 2; i < points.length; i += 2) {
+            if (segmentTouches(left, top, right, bottom, points[i - 2], points[i - 1], points[i], points[i + 1])) {
                 return true;
             }
-            lastX = x;
-            lastY = y;
         }
         return false;
     }
@@ -95,51 +115,39 @@ final class Wires {
         return from <= to;
     }
 
-    private static double distance(double px, double py, double x0, double y0, double x1, double y1, double x2, double y2,
-                                   double x3, double y3) {
-        double best = Double.MAX_VALUE;
-        double lastX = x0;
-        double lastY = y0;
-        for (int i = 1; i <= SEGMENTS; i++) {
-            double t = (double) i / SEGMENTS;
-            double u = 1.0 - t;
-            double x = u * u * u * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3;
-            double y = u * u * u * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3;
-            double dx = x - lastX;
-            double dy = y - lastY;
-            double length = dx * dx + dy * dy;
-            double along = length == 0.0 ? 0.0 : Math.clamp(((px - lastX) * dx + (py - lastY) * dy) / length, 0.0, 1.0);
-            best = Math.min(best, Math.hypot(px - (lastX + along * dx), py - (lastY + along * dy)));
-            lastX = x;
-            lastY = y;
-        }
-        return best;
+    private static double segmentDistance(double px, double py, double ax, double ay, double bx, double by) {
+        double dx = bx - ax;
+        double dy = by - ay;
+        double length = dx * dx + dy * dy;
+        double along = length == 0.0 ? 0.0 : Math.clamp(((px - ax) * dx + (py - ay) * dy) / length, 0.0, 1.0);
+        return Math.hypot(px - (ax + along * dx), py - (ay + along * dy));
     }
 
-    private static void curve(GuiGraphics graphics, double x0, double y0, double x1, double y1, double x2, double y2,
-                              double x3, double y3, float width, int color) {
+    private static void path(GuiGraphics graphics, double[] points, float width, int color) {
         Matrix4f pose = graphics.pose().last().pose();
         VertexConsumer out = graphics.bufferSource().getBuffer(RenderType.gui());
-        double lastX = x0;
-        double lastY = y0;
-        for (int i = 1; i <= SEGMENTS; i++) {
-            double t = (double) i / SEGMENTS;
-            double u = 1.0 - t;
-            double x = u * u * u * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3;
-            double y = u * u * u * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3;
-            segment(out, pose, lastX, lastY, x, y, width, color);
-            lastX = x;
-            lastY = y;
+        for (int i = 2; i < points.length; i += 2) {
+            // Corners: each piece runs half the width past them, so they meet square instead of leaving a notch.
+            double startOver = i == 2 ? 0.0 : width * 0.5;
+            double endOver = i == points.length - 2 ? 0.0 : width * 0.5;
+            segment(out, pose, points[i - 2], points[i - 1], points[i], points[i + 1], startOver, endOver, width, color);
         }
     }
 
-    private static void segment(VertexConsumer out, Matrix4f pose, double ax, double ay, double bx, double by, float width, int color) {
+    private static void segment(VertexConsumer out, Matrix4f pose, double ax, double ay, double bx, double by,
+                                double startOver, double endOver, float width, int color) {
         double length = Math.hypot(bx - ax, by - ay);
         if (length < 1.0E-4) {
             return;
         }
-        float nx = (float) (-(by - ay) / length * width * 0.5);
-        float ny = (float) ((bx - ax) / length * width * 0.5);
+        double ux = (bx - ax) / length;
+        double uy = (by - ay) / length;
+        ax -= ux * startOver;
+        ay -= uy * startOver;
+        bx += ux * endOver;
+        by += uy * endOver;
+        float nx = (float) (-uy * width * 0.5);
+        float ny = (float) (ux * width * 0.5);
         float[] xs = {(float) ax - nx, (float) ax + nx, (float) bx + nx, (float) bx - nx};
         float[] ys = {(float) ay - ny, (float) ay + ny, (float) by + ny, (float) by - ny};
         // Both ways round, so neither is culled as a back face.

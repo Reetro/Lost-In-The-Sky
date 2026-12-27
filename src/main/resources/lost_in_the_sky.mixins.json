@@ -18,7 +18,8 @@
     "AutocannonCasingMixin",
     "BigCannonFreeShotMixin",
     "GearshiftPoweredMixin",
-    "AnalogLeverAccessor"
+    "AnalogLeverAccessor",
+    "TypewriterKeyMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -20,6 +20,19 @@ final class Control {
      * by a shaft, or by a key held down). {@link #effect} is then per unit of {@link #position}.
      */
     boolean integrates;
+    /**
+     * Works the other way round: off, it's what does something (a lever into a clutch that disengages when powered, so
+     * the propeller runs with the lever off). The AI's 0 is then sent as on, its rest, where it does nothing, and
+     * {@link #effect} is what sending it off does.
+     */
+    boolean inverted;
+    /**
+     * For a control that sets a stored level (a throttle on two keys): the share of its range that's as far as it's
+     * worth going (past it the push fell off), so the AI's 1 is that. Learned held still.
+     */
+    double best = 1.0;
+    /** It sets a stored level: tried by stepping it up (set by the vehicle before learning, not saved). */
+    boolean stored;
     boolean learned;
     /** For a control that {@link #integrates}: how far it has moved what it moves (value x seconds), as far as the AI can tell. */
     double position;
@@ -92,6 +105,8 @@ final class Control {
         learnedSpeed = 0.0;
         slows = 0.0;
         integrates = false;
+        inverted = false;
+        best = 1.0;
         position = 0.0;
         range = 1.0;
         partner = null;

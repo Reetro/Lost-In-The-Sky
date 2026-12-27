@@ -110,6 +110,33 @@ public final class AiBrain implements AiContext {
         }
     }
 
+    /** Puts a line in the chat of players near it. */
+    void announce(@Nullable Component message) {
+        if (message == null) {
+            return;
+        }
+        Vector3d at = vehicle.controllerPosition();
+        for (ServerPlayer player : level().players()) {
+            if (!player.isSpectator() && player.distanceToSqr(at.x, at.y, at.z) <= TELL_DISTANCE * TELL_DISTANCE) {
+                player.sendSystemMessage(message);
+            }
+        }
+    }
+
+    /** Shows players near it how far testing has got (0 to 1), as a bar under the "testing controls" line; twice a second. */
+    void showProgress(double progress, boolean now) {
+        if (!now && level().getGameTime() % 10 != 0) {
+            return;
+        }
+        Vector3d at = vehicle.controllerPosition();
+        var payload = new com.reetro.lostinthesky.network.AiLearningPayload((float) progress);
+        for (ServerPlayer player : level().players()) {
+            if (!player.isSpectator() && player.distanceToSqr(at.x, at.y, at.z) <= TELL_DISTANCE * TELL_DISTANCE) {
+                net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(player, payload);
+            }
+        }
+    }
+
     /** Something saved has changed. */
     void changed() {
         controller.setChanged();

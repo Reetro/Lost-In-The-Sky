@@ -19,7 +19,9 @@ final class AiBehaviors {
                 when(brain -> !brain.canRun(), always(AiBehaviors::shutDown)),
                 when(brain -> brain.vehicle.locked(), always(AiBehaviors::leaveAlone)),
                 sequence(once(brain -> brain.vehicle.sense()), selector(
+                        when(brain -> brain.vehicle.crashed(), always(AiBehaviors::crashed)),
                         when(brain -> brain.vehicle.needsToLearn(), always(AiBehaviors::learn)),
+                        when(brain -> brain.vehicle.returning(), always(AiBehaviors::returnHome)),
                         when(brain -> !brain.vehicle.hasControls(), sequence(once(brain -> {
                             brain.explain("no_controls");
                             brain.stopGraph();
@@ -32,7 +34,8 @@ final class AiBehaviors {
         if (brain.vehicle.isOnShip() && brain.isOn()) {
             brain.explain("no_power");
         }
-        brain.vehicle.shutDown();
+        brain.vehicle.shutDown(!brain.vehicle.isOnShip() ? "not on a ship" : !brain.isOn() ? "switched off"
+                : "no power: its shaft isn't turning, or the network is overstressed");
     }
 
     private static void leaveAlone(AiBrain brain) {
@@ -49,13 +52,39 @@ final class AiBehaviors {
         brain.stopGraph();
         brain.explain("learning", brain.vehicle.learned(), brain.vehicle.learnTotal());
         brain.tellNearby("learning", brain.vehicle.learned(), brain.vehicle.learnTotal());
-        if (brain.vehicle.learn()) {
+        boolean done = brain.vehicle.learn();
+        brain.announce(brain.vehicle.takeAnnouncement());
+        brain.showProgress(done ? 1.0 : brain.vehicle.learnProgress(), done);
+        if (done) {
             brain.changed();
             brain.tellNearby("learned");
+            brain.announce(net.minecraft.network.chat.Component.translatable("message.lost_in_the_sky.ai.learned"));
+            if (brain.vehicle.returning()) {
+                brain.announce(net.minecraft.network.chat.Component.translatable("message.lost_in_the_sky.ai.returning"));
+            }
+            brain.vehicle.takeAnnouncement(); // not learning any more: starts afresh next time
         }
     }
 
-    // ---------------------------------------------------------------- things to do
+    /** Crashed while learning: everything off and nothing more tried until it's told to relearn. */
+    private static void crashed(AiBrain brain) {
+        brain.stopGraph();
+        brain.explain("crashed");
+        if (brain.vehicle.takeCrashAnnouncement()) {
+            brain.announce(net.minecraft.network.chat.Component.translatable("message.lost_in_the_sky.ai.crashed"));
+        }
+        brain.vehicle.shutDown("crashed");
+    }
+
+    /** After learning in the air: flies back to where it started (and circles there), then the graph has it. */
+    private static void returnHome(AiBrain brain) {
+        brain.stopGraph();
+        if (brain.vehicle.returnHome(brain.level())) {
+            brain.announce(net.minecraft.network.chat.Component.translatable("message.lost_in_the_sky.ai.returned"));
+        }
+    }
+
+        // ---------------------------------------------------------------- things to do
 
     /** Runs the controller's graph. */
     static Behavior<AiBrain> runGraph() {

@@ -193,6 +193,7 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
         switch (id) {
             case BUTTON_ON_OFF -> {
                 brain.setEnabled(!brain.isOn());
+                sendData(); // clients keep players off its controls only while it's on
             }
             case BUTTON_FRONT -> vehicle.flipFront();
             case BUTTON_RELEARN -> {
@@ -287,6 +288,9 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
     @Override
     public void invalidate() {
         super.invalidate();
+        if (level != null && !level.isClientSide()) {
+            vehicle.releasePin(); // unloaded or broken: never left holding its ship still
+        }
         CLIENT_CONTROLLERS.remove(this);
         SERVER_CONTROLLERS.remove(this);
     }
@@ -379,12 +383,23 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
     protected void write(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
         super.write(tag, registries, clientPacket);
         vehicle.write(tag, clientPacket);
+        if (clientPacket) {
+            tag.putBoolean("ai_on", brain.isOn()); // so the client can keep players off its controls (ControlGuard)
+        }
         if (!clientPacket) {
             writeBrain(tag);
             if (spawned) {
                 tag.putBoolean("spawned", true); // not in schematics (writeSafe): ships copied from it are players'
             }
         }
+    }
+
+    /** On the client: whether it's switched on, from its sync packet. */
+    private boolean clientOn;
+
+    /** Switched on, so its linked controls are its own (see {@link ControlGuard}); either side. */
+    public boolean aiRunning() {
+        return level != null && level.isClientSide() ? clientOn : brain.isOn();
     }
 
     /** Spawned by {@code /spawnship}: an enemy ship, whose autocannons drop no spent casings. */
@@ -418,6 +433,9 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
     protected void read(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
         super.read(tag, registries, clientPacket);
         vehicle.read(tag, clientPacket);
+        if (clientPacket) {
+            clientOn = tag.getBoolean("ai_on");
+        }
         if (!clientPacket) {
             byte[] saved = tag.getByteArray("graph");
             graph = saved.length <= GraphFormat.MAX_BYTES ? saved : new byte[0];

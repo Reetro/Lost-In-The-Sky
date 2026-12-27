@@ -9,6 +9,24 @@ tasks.named('wrapper', Wrapper).configure {
     distributionType = Wrapper.DistributionType.BIN
 }
 
+// `./gradlew release` raises the last number of mod_version in gradle.properties first, before anything is built, so
+// the jar, its mods.toml and the Discord post all carry the new version.
+def requested = gradle.startParameter.taskNames
+// Only the task itself: not the word after an option (`tasks --group release`).
+if ((0..<requested.size()).any { i -> (requested[i] == 'release' || requested[i].endsWith(':release'))
+        && (i == 0 || !requested[i - 1].startsWith('-')) }) {
+    def propsFile = file('gradle.properties')
+    def text = propsFile.getText('UTF-8')
+    def found = (text =~ /(?m)^mod_version=(\d+)\.(\d+)\.(\d+)\s*$/)
+    if (!found.find()) {
+        throw new GradleException("mod_version in gradle.properties isn't three numbers (like 0.1.0), so release can't raise it")
+    }
+    def next = "${found.group(1)}.${found.group(2)}.${(found.group(3) as int) + 1}"
+    propsFile.write(text.replaceFirst(/(?m)^mod_version=.*$/, "mod_version=${next}"), 'UTF-8')
+    project.ext.mod_version = next
+    logger.lifecycle("Releasing Lost in the Sky ${next}")
+}
+
 version = mod_version
 group = mod_group_id
 
@@ -151,4 +169,175 @@ idea {
         downloadSources = true
         downloadJavadoc = true
     }
+}
+
+
+// ---------------------------------------------------------------- release: build, send to the test server, post to Discord
+//
+// Settings go in your own ~/.gradle/gradle.properties (outside the project, never committed):
+//   lits_server=user@host                 the test server, reachable by SSH with a key (no password prompt)
+//   lits_server_mods=MinecraftServer/mods where its mods folder is (relative to that user's home)
+//   lits_discord_webhook=https://discord.com/api/webhooks/...   the release channel's webhook
+//   lits_rcon_port=25575, lits_rcon_password=...  the server's RCON (server.properties), to stop it for the restart
+// On the server, MinecraftServer/start.sh runs it in a terminal window and starts it again when a deploy stopped it.
+// Run: ./gradlew release   (optionally -Pnotes="what changed")
+
+// Read when the build is set up, checked only when a task runs (so other builds don't need them).
+def releaseSettings = [
+        server : project.findProperty('lits_server')?.toString(),
+        mods   : project.findProperty('lits_server_mods')?.toString(),
+        webhook: project.findProperty('lits_discord_webhook')?.toString(),
+        rconPort: (project.findProperty('lits_rcon_port') ?: '25575').toString(),
+        rconPassword: project.findProperty('lits_rcon_password')?.toString(),
+        notes  : project.findProperty('notes')?.toString(),
+]
+def releaseJar = tasks.named('jar').flatMap { it.archiveFile }
+def releaseModId = mod_id.toString()
+def releaseTitle = "${mod_name} ${mod_version} for Minecraft ${minecraft_version} (NeoForge)".toString()
+
+tasks.register('deployServer') {
+    group = 'release'
+    description = 'Copies the built mod jar to the test server, replacing the old one, and restarts the server in its terminal window.'
+    dependsOn tasks.named('jar')
+    def settings = releaseSettings
+    def jarFile = releaseJar
+    def modId = releaseModId
+    doLast { task ->
+        def need = { String key, String name ->
+            def value = settings[key]
+            if (value == null || value.isBlank()) {
+                throw new GradleException("${name} isn't set: add it to ~/.gradle/gradle.properties (see the release section of build.gradle)")
+            }
+            value
+        }
+        def server = need('server', 'lits_server')
+        def mods = need('mods', 'lits_server_mods')
+        def jar = jarFile.get().asFile
+        def run = { List<String> command ->
+            def process = new ProcessBuilder(command).redirectErrorStream(true).start()
+            def output = process.inputStream.getText('UTF-8')
+            if (process.waitFor() != 0) {
+                throw new GradleException("${command.join(' ')} failed: ${output.trim()}")
+            }
+            output.trim()
+        }
+        def remote = { String command -> run(['ssh', '-o', 'BatchMode=yes', server, command]) }
+        def dir = mods.endsWith('/mods') ? mods.substring(0, mods.length() - 5) : mods + '/..'
+        // The old version out first, so the server never loads two.
+        remote("rm -f '${mods}'/${modId}-*.jar".toString())
+        run(['scp', '-q', '-o', 'BatchMode=yes', jar.absolutePath, "${server}:${mods}/".toString()])
+        task.logger.lifecycle("Sent ${jar.name} to ${server}:${mods}")
+
+        def running = { -> remote("pgrep -f '^java .*neoforge/.*/unix_args.txt' >/dev/null && echo yes || echo no".toString()) == 'yes' }
+        // Opens the server in a terminal window on the server's desktop (its start.sh keeps it going there).
+        def openWindow = { ->
+            // All of it in the background with nothing of SSH's left open, or SSH waits for the window to close.
+            remote(("(cd '${dir}' && DISPLAY=:0 XAUTHORITY=\$HOME/.Xauthority exec setsid xfce4-terminal --title 'Minecraft Server' "
+                    + "-x \$PWD/start.sh) >/dev/null 2>&1 < /dev/null &").toString())
+        }
+        if (!running()) {
+            openWindow()
+            task.logger.lifecycle("The server wasn't running: started it in a terminal window on ${server.split('@').last()}")
+            return
+        }
+        // Running: mark it as a restart, then stop it over RCON; start.sh starts it again in its window.
+        def password = settings.rconPassword
+        if (password == null || password.isBlank()) {
+            throw new GradleException("lits_rcon_password isn't set, so the running server can't be restarted: add it to ~/.gradle/gradle.properties")
+        }
+        remote("touch '${dir}/.restart'".toString())
+        // RCON listens where the server does: its server-ip if set, else the address SSH uses.
+        def serverIp = remote("sed -n 's/^server-ip=//p' '${dir}/server.properties'".toString()).trim()
+        def host = serverIp ? serverIp : server.split('@').last()
+        def rcon = { String command ->
+            def socket = new Socket()
+            socket.connect(new InetSocketAddress(host, settings.rconPort as int), 5000)
+            socket.soTimeout = 10000
+            try {
+                def out = new DataOutputStream(socket.outputStream)
+                def input = new DataInputStream(socket.inputStream)
+                def send = { int id, int type, String payload ->
+                    def bytes = payload.getBytes('UTF-8')
+                    def packet = java.nio.ByteBuffer.allocate(14 + bytes.length).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    packet.putInt(10 + bytes.length).putInt(id).putInt(type).put(bytes).put((byte) 0).put((byte) 0)
+                    out.write(packet.array())
+                    out.flush()
+                    def head = new byte[4]
+                    input.readFully(head)
+                    def length = java.nio.ByteBuffer.wrap(head).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+                    def rest = new byte[length]
+                    input.readFully(rest)
+                    java.nio.ByteBuffer.wrap(rest).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+                }
+                if (send(1, 3, password) == -1) {
+                    throw new GradleException("The server refused the RCON password (lits_rcon_password)")
+                }
+                send(2, 2, command)
+            } finally {
+                socket.close()
+            }
+        }
+        rcon('say A new version of Lost in the Sky is here: restarting the server')
+        rcon('stop')
+        task.logger.lifecycle('Stopping the server for the new version...')
+        def stoppedBy = System.currentTimeMillis() + 120000
+        while (running() && System.currentTimeMillis() < stoppedBy) {
+            Thread.sleep(2000)
+        }
+        if (running()) {
+            throw new GradleException('The server didn\'t stop within 2 minutes; the new jar is in place, restart it by hand')
+        }
+        // start.sh takes the .restart file within a few seconds; if it's still there, nothing was looking after it.
+        Thread.sleep(8000)
+        if (remote("[ -f '${dir}/.restart' ] && echo left || echo taken".toString()) == 'left') {
+            remote("rm -f '${dir}/.restart'".toString())
+            openWindow()
+            task.logger.lifecycle("It wasn't started by start.sh: started it again in a terminal window on ${host}")
+        } else {
+            task.logger.lifecycle("Restarting in its terminal window on ${host}")
+        }
+    }
+}
+
+tasks.register('discordRelease') {
+    group = 'release'
+    description = 'Posts the built mod jar to the Discord release channel.'
+    dependsOn tasks.named('jar')
+    mustRunAfter 'deployServer'
+    def settings = releaseSettings
+    def jarFile = releaseJar
+    def title = releaseTitle
+    doLast { task ->
+        def webhook = settings.webhook
+        if (webhook == null || webhook.isBlank()) {
+            throw new GradleException("lits_discord_webhook isn't set: add it to ~/.gradle/gradle.properties (see the release section of build.gradle)")
+        }
+        def jar = jarFile.get().asFile
+        def message = "**${title}**" + (settings.notes ? "\n${settings.notes}" : '')
+        def payload = groovy.json.JsonOutput.toJson([content: message.toString(), allowed_mentions: [parse: []]])
+        def boundary = '----lits' + UUID.randomUUID().toString().replace('-', '')
+        def body = new ByteArrayOutputStream()
+        def part = { String head -> body.write(("--${boundary}\r\n" + head + '\r\n\r\n').getBytes('UTF-8')) }
+        part('Content-Disposition: form-data; name="payload_json"\r\nContent-Type: application/json')
+        body.write(payload.getBytes('UTF-8'))
+        body.write('\r\n'.getBytes('UTF-8'))
+        part("Content-Disposition: form-data; name=\"files[0]\"; filename=\"${jar.name}\"\r\nContent-Type: application/java-archive")
+        body.write(jar.bytes)
+        body.write("\r\n--${boundary}--\r\n".getBytes('UTF-8'))
+        def request = java.net.http.HttpRequest.newBuilder(URI.create(webhook))
+                .header('Content-Type', "multipart/form-data; boundary=${boundary}")
+                .POST(java.net.http.HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()))
+                .build()
+        def response = java.net.http.HttpClient.newHttpClient().send(request, java.net.http.HttpResponse.BodyHandlers.ofString())
+        if (response.statusCode() >= 300) {
+            throw new GradleException("Discord said ${response.statusCode()}: ${response.body()}")
+        }
+        task.logger.lifecycle("Posted ${jar.name} to Discord")
+    }
+}
+
+tasks.register('release') {
+    group = 'release'
+    description = 'Raises mod_version, builds the jar, sends it to the test server and posts it to Discord.'
+    dependsOn 'deployServer', 'discordRelease'
 }

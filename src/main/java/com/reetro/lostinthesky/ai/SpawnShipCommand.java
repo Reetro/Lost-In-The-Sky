@@ -235,6 +235,7 @@ public final class SpawnShipCommand {
             controller.brain().setEnabled(true);
             controller.setSpawned(true); // an enemy ship: its autocannons drop no spent casings
             controller.setChanged();
+            controller.sendData(); // clients keep players off its controls while it's on
         }
         int count = controllers.size();
         // What a controller learned is saved with the ship only once it has finished testing its controls.

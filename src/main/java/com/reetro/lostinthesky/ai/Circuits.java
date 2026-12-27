@@ -29,6 +29,15 @@ import org.jetbrains.annotations.Nullable;
  * (block states, and whether each kinetic block turns). Blocks that a whole on-off pulse leaves changed, and a second
  * pulse puts back, mean the control <em>toggles</em> something: the AI then reads those blocks to know whether it's
  * switched on (engaged: as after one pulse), and pulses the control to change it. Anything else is held: on is on.
+ *
+ * <p><b>Ramps.</b> The redstone signal each block gets is looked at too. A control whose pulses each leave signals
+ * further the same way (up, or down) and never put them back moves a stored level: a throttle that a key steps up while
+ * it's held and that stays where it's left (a redstone accumulator, a counter). One that raises a level and one that
+ * lowers the same blocks are a pair: the raising one is then seen by the learner and pilot as a single 0-1 control,
+ * whose value is the level wanted, and the AI holds either key down until the level it reads there is where it's
+ * wanted ({@link Ramp}); the lowering one is never tried or driven on its own. A lowering one found before anything was
+ * raised shows nothing (the level was already at the bottom), so controls that showed nothing are looked at again once
+ * a ramp is found.
  */
 final class Circuits {
     /** How a block looked: its state, and whether it was turning. */
@@ -41,6 +50,12 @@ final class Circuits {
     /** What a toggling control switches. */
     static final class Circuit {
         final List<Watch> watch;
+        /** Moves a stored level: 1 up, -1 down, 0 not; and the blocks whose signal it moves. */
+        int ramp;
+        List<BlockPos> rampWatch = List.of();
+        /** Paired: for a raising one, its lowering partner; for a lowering one, the raising one it follows. */
+        @Nullable
+        AiVehicle.Link pair;
         /** What the AI wants, kept between thresholds so an in-between value doesn't pulse it back and forth. */
         boolean want;
         /** Pulsing: on for one output, then off and wait for it to show. */
@@ -100,15 +115,206 @@ final class Circuits {
     private long stepAt;
     @SuppressWarnings("unchecked")
     private final Map<BlockPos, Print>[] shots = new Map[5];
+    /** The redstone signal each block got at each look. */
+    @SuppressWarnings("unchecked")
+    private final Map<BlockPos, Integer>[] signals = new Map[5];
+    /** Checked and showed nothing at all; looked at again once something is found to raise a level. */
+    private final List<AiVehicle.Link> quiet = new ArrayList<>();
+    private boolean requeued;
 
     @Nullable
     Circuit get(AiVehicle.Link link) {
         Circuit circuit = circuits.get(link);
-        return circuit != null && circuit.toggles() ? circuit : null;
+        return circuit != null && circuit.toggles() && circuit.ramp == 0 ? circuit : null;
+    }
+
+    /** A raising control with a partner that lowers the same level: driven as one 0-1 control. Null otherwise. */
+    @Nullable
+    Ramp ramp(AiVehicle.Link link) {
+        Circuit circuit = circuits.get(link);
+        if (circuit == null || circuit.ramp != 1 || circuit.pair == null || checking()) {
+            return null;
+        }
+        return ramps.computeIfAbsent(link, l -> new Ramp(l, circuit.pair));
+    }
+
+    /** A lowering control paired with a raising one: it's the pair's, not a control of its own. */
+    boolean follower(AiVehicle.Link link) {
+        Circuit circuit = circuits.get(link);
+        return circuit != null && circuit.ramp == -1 && circuit.pair != null;
+    }
+
+    private final Map<AiVehicle.Link, Ramp> ramps = new HashMap<>();
+
+    /**
+     * A stored level moved by two controls, one raising it while it's held and one lowering it (a throttle on two keys).
+     * Where it is isn't read from the redstone (what a level lights depends on how it's wired, and the keys' own inputs
+     * light blocks too): it's timed. Calibrated held still, a full run up and a full run down take {@link #upTicks} and
+     * {@link #downTicks} (found from when the forces and the ship's signals stop changing); from then on the position is
+     * counted from how long each was held. Not known (after loading, say), it's first run all the way down.
+     */
+    static final class Ramp {
+        final AiVehicle.Link up;
+        final AiVehicle.Link down;
+        private double upTicks = DEFAULT_TRAVEL;
+        private double downTicks = DEFAULT_TRAVEL;
+        private boolean calibrated;
+        /** Where it is, 0 to 1, as counted. */
+        private double position;
+        /** The position isn't known: it's run all the way down before anything else. */
+        private boolean lost = true;
+        /** How long it has been held past an end (ticks), so it's surely there. */
+        private int pastEnd;
+        private int pressing;
+
+        Ramp(AiVehicle.Link up, AiVehicle.Link down) {
+            this.up = up;
+            this.down = down;
+        }
+
+        boolean calibrated() {
+            return calibrated;
+        }
+
+        double upTicks() {
+            return upTicks;
+        }
+
+        double downTicks() {
+            return downTicks;
+        }
+
+        /** A full run up and down took this long (ticks); it's at the bottom now. */
+        void setTravel(double up, double down) {
+            upTicks = Math.max(2.0, up);
+            downTicks = Math.max(2.0, down);
+            calibrated = true;
+            position = 0.0;
+            lost = false;
+            pastEnd = 0;
+        }
+
+        /** Taken as known as it is (calibrating took too long). */
+        void giveUpCalibrating() {
+            calibrated = true;
+        }
+
+        /** Where it is now, 0 to 1, as counted. */
+        double fraction() {
+            return lost ? 1.0 : position;
+        }
+
+        /** Known to be at the bottom and let go: at rest. */
+        boolean resting() {
+            return !lost && position <= 0.0 && pressing == 0;
+        }
+
+        /** Not at the bottom (or not known to be). */
+        boolean up() {
+            return lost || position > 0.0;
+        }
+
+        /**
+         * Which to hold down now to bring it to {@code wanted} (0 to 1): 1 the raising one, -1 the lowering one, 0 neither.
+         * Called every {@code ticks}; what was held since the last call moves the count. At an end it's held a little past,
+         * so it's surely there.
+         */
+        int next(double wanted, int ticks) {
+            if (pressing == 1) {
+                position = Math.min(1.0, position + ticks / upTicks);
+            } else if (pressing == -1) {
+                position = Math.max(0.0, position - ticks / downTicks);
+            }
+            if (position < 1.0E-6) {
+                position = 0.0;
+            } else if (position > 1.0 - 1.0E-6) {
+                position = 1.0;
+            }
+            double want = Math.clamp(wanted, 0.0, 1.0);
+            if (lost) {
+                // Not known: all the way down first, a whole run and then some.
+                pastEnd = pressing == -1 ? pastEnd + ticks : 0;
+                if (pastEnd >= downTicks * (1.0 + PAST_END) + PAST_END_TICKS) {
+                    lost = false;
+                    position = 0.0;
+                    pastEnd = 0;
+                    pressing = 0;
+                    return 0;
+                }
+                pressing = -1;
+                return pressing;
+            }
+            if (want <= 0.0 && position <= 0.0 || want >= 1.0 && position >= 1.0) {
+                // At an end: held a little past it, then let go.
+                double travel = want <= 0.0 ? downTicks : upTicks;
+                if (pastEnd < travel * PAST_END + PAST_END_TICKS) {
+                    pastEnd += ticks;
+                    pressing = want <= 0.0 ? -1 : 1;
+                    // Its count is already at the end: holding on doesn't move it.
+                    position = want <= 0.0 ? 0.0 : 1.0;
+                    return pressing == -1 ? -1 : 1;
+                }
+                pressing = 0;
+                return 0;
+            }
+            pastEnd = 0;
+            double half = 0.5 * ticks / Math.min(upTicks, downTicks);
+            pressing = position < want - half ? 1 : position > want + half ? -1 : 0;
+            return pressing;
+        }
+
+        /** What it found (how long a full run up and down takes), to keep with the ship. */
+        net.minecraft.nbt.CompoundTag save() {
+            net.minecraft.nbt.CompoundTag tag = new net.minecraft.nbt.CompoundTag();
+            if (calibrated) {
+                tag.putDouble("up_ticks", upTicks);
+                tag.putDouble("down_ticks", downTicks);
+            }
+            return tag;
+        }
+
+        void load(net.minecraft.nbt.CompoundTag tag) {
+            if (tag.contains("up_ticks")) {
+                upTicks = Math.max(2.0, tag.getDouble("up_ticks"));
+                downTicks = Math.max(2.0, tag.getDouble("down_ticks"));
+                calibrated = true;
+            }
+            lose(); // where it was left isn't saved: run down first
+        }
+
+        /** Where it is isn't known any more: it's run all the way down before anything else. */
+        void lose() {
+            lost = true;
+            pastEnd = 0;
+        }
+    }
+
+    /** A full run of a stored level before it's timed (ticks). */
+    private static final double DEFAULT_TRAVEL = 60.0;
+    /** Held past an end this share of a full run, and this many ticks, to be sure it's there. */
+    private static final double PAST_END = 0.2;
+    private static final int PAST_END_TICKS = 6;
+
+    /**
+     * Forgets how controls no longer linked are wired (a key dropped as a second binding of another, a block unlinked):
+     * left in, another control's stored level would leave their blocks out as shared. Pairs are found again.
+     */
+    void retain(Set<AiVehicle.Link> links) {
+        if (!circuits.keySet().retainAll(links)) {
+            return;
+        }
+        for (Circuit c : circuits.values()) {
+            if (c.pair != null && !circuits.containsKey(c.pair)) {
+                c.pair = null;
+            }
+        }
+        pair();
+        ramps.clear();
     }
 
     void clear() {
         circuits.clear();
+        ramps.clear();
         pending = null;
     }
 
@@ -120,13 +326,37 @@ final class Circuits {
         return pending != null;
     }
 
+    /** How far the check in progress has got, 0 to 1. */
+    double progress() {
+        return pending == null || pending.isEmpty() ? 0.0 : Math.min(1.0, (double) index / pending.size());
+    }
+
+    /** The control being checked now, or null. */
+    @Nullable
+    AiVehicle.Link checkingNow() {
+        return pending != null && index < pending.size() ? pending.get(index) : null;
+    }
+
     /**
      * Runs a step of the check, true once every on/off control has been tried. Meanwhile the control being tried is set
      * through {@code controls}, the rest are off.
      */
     boolean check(Level level, BoundingBox3ic box, Map<AiVehicle.Link, Control> controls, Predicate<AiVehicle.Link> onOff) {
         if (pending == null) {
-            pending = controls.keySet().stream().filter(onOff).toList();
+            // A stored level with nothing found to move it the other way: its partner was looked at when the level was
+            // already at its end and looked held. Those held ones are looked at again.
+            boolean unpaired = circuits.values().stream().anyMatch(c -> c.ramp != 0 && c.pair == null);
+            if (unpaired) {
+                circuits.values().removeIf(c -> c.ramp == 0 && c.watch.isEmpty());
+            }
+            // Only what hasn't been checked: how a control is wired doesn't change when what it does is forgotten
+            // (relearning ran the whole check again each time, 3 s a control).
+            pending = new ArrayList<>(controls.keySet().stream().filter(onOff).filter(link -> !circuits.containsKey(link)).toList());
+            quiet.clear();
+            requeued = false;
+            // What a ramp found (its range, its keys' inputs) is kept unless it's being checked again.
+            List<AiVehicle.Link> again = pending;
+            ramps.entrySet().removeIf(e -> again.contains(e.getKey()) || again.contains(e.getValue().down));
             index = 0;
             step = 0;
             stepAt = level.getGameTime();
@@ -151,7 +381,8 @@ final class Circuits {
         }
         if (level.getGameTime() - stepAt >= STEP) {
             stepAt = level.getGameTime();
-            shots[step] = snapshot(level, box);
+            signals[step] = new HashMap<>();
+            shots[step] = snapshot(level, box, signals[step]);
             if (step < 4) {
                 step++;
             } else {
@@ -183,12 +414,95 @@ final class Circuits {
                 watch.add(new Watch(pos, afterPulse));
             }
         }
-        circuits.put(link, new Circuit(watch));
+        // Signals each pulse moves further the same way, never put back: a stored level.
+        List<BlockPos> raised = new ArrayList<>();
+        List<BlockPos> lowered = new ArrayList<>();
+        Set<BlockPos> any = new HashSet<>();
+        for (Map<BlockPos, Integer> shot : signals) {
+            any.addAll(shot.keySet());
+        }
+        boolean changed = !watch.isEmpty();
+        for (BlockPos pos : any) {
+            int rest = signals[0].getOrDefault(pos, 0);
+            int one = signals[2].getOrDefault(pos, 0);
+            int two = signals[4].getOrDefault(pos, 0);
+            for (int i = 1; i < 5; i++) {
+                changed |= signals[i].getOrDefault(pos, 0) != rest;
+            }
+            if (one > rest && two >= one && (two > one || two >= 15)) {
+                raised.add(pos);
+            } else if (one < rest && two <= one && (two < one || two == 0)) {
+                lowered.add(pos);
+            }
+        }
+        for (int i = 1; i < 5 && !changed; i++) {
+            changed = !shots[i].equals(shots[0]);
+        }
+        Circuit circuit = new Circuit(watch);
+        if (watch.isEmpty() && raised.size() != lowered.size()) {
+            circuit.ramp = raised.size() > lowered.size() ? 1 : -1;
+            circuit.rampWatch = List.copyOf(circuit.ramp == 1 ? raised : lowered);
+        }
+        circuits.put(link, circuit);
+        pair();
+        if (!changed) {
+            quiet.add(link);
+        }
+        if (circuit.ramp != 0 && !requeued && !quiet.isEmpty()) {
+            // The other half of the pair may have been looked at with the level already at its end (nothing to lower, or
+            // already at the top): once more for those, now it has moved.
+            requeued = true;
+            for (AiVehicle.Link again : quiet) {
+                circuits.remove(again);
+                pending.add(again);
+            }
+            quiet.clear();
+        }
         LostInTheSky.LOGGER.info("[Ship AI] {} at {}: {}", BuiltInRegistries.BLOCK.getKey(level.getBlockState(link.pos()).getBlock()),
-                link.pos().toShortString(), watch.isEmpty() ? "held (on is on)" : "toggles " + watch.size() + " block(s), pulsed to switch");
+                link.pos().toShortString(), circuit.ramp != 0 ? (circuit.ramp == 1 ? "raises" : "lowers") + " a stored level ("
+                        + circuit.rampWatch.size() + " block(s))" + (circuit.pair != null ? ", paired" : "")
+                        : watch.isEmpty() ? "held (on is on)" : "toggles " + watch.size() + " block(s), pulsed to switch");
     }
 
-    private static Map<BlockPos, Print> snapshot(Level level, BoundingBox3ic box) {
+    /** Raising and lowering controls on the same blocks become pairs. */
+    private void pair() {
+        for (Map.Entry<AiVehicle.Link, Circuit> up : circuits.entrySet()) {
+            if (up.getValue().ramp != 1 || up.getValue().pair != null) {
+                continue;
+            }
+            for (Map.Entry<AiVehicle.Link, Circuit> down : circuits.entrySet()) {
+                Circuit d = down.getValue();
+                if (d.ramp == -1 && d.pair == null && !java.util.Collections.disjoint(d.rampWatch, up.getValue().rampWatch)) {
+                    up.getValue().pair = down.getKey();
+                    d.pair = up.getKey();
+                    ramps.remove(up.getKey());
+                    break;
+                }
+            }
+        }
+    }
+
+    /** Every block on the ship that gets a redstone signal, and how much. */
+    static Map<BlockPos, Integer> signals(Level level, BoundingBox3ic box) {
+        Map<BlockPos, Integer> out = new HashMap<>();
+        BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+        for (int x = box.minX(); x <= box.maxX(); x++) {
+            for (int y = box.minY(); y <= box.maxY(); y++) {
+                for (int z = box.minZ(); z <= box.maxZ(); z++) {
+                    at.set(x, y, z);
+                    if (!level.getBlockState(at).isAir()) {
+                        int power = level.getBestNeighborSignal(at);
+                        if (power > 0) {
+                            out.put(at.immutable(), power);
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    private static Map<BlockPos, Print> snapshot(Level level, BoundingBox3ic box, Map<BlockPos, Integer> signal) {
         Map<BlockPos, Print> shot = new HashMap<>();
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
         for (int x = box.minX(); x <= box.maxX(); x++) {
@@ -197,7 +511,12 @@ final class Circuits {
                     at.set(x, y, z);
                     BlockState state = level.getBlockState(at);
                     if (!state.isAir()) {
-                        shot.put(at.immutable(), print(level, at, state));
+                        BlockPos pos = at.immutable();
+                        shot.put(pos, print(level, pos, state));
+                        int power = level.getBestNeighborSignal(pos);
+                        if (power > 0) {
+                            signal.put(pos, power);
+                        }
                     }
                 }
             }
@@ -220,7 +539,8 @@ final class Circuits {
     /** Saved with the control, offsets from the controller, so ship files keep it. Null if it was never checked. */
     @Nullable
     CompoundTag write(AiVehicle.Link link, BlockPos origin) {
-        Circuit circuit = circuits.get(link);
+        // Held ones too (an empty list), so a loaded ship doesn't check them again.
+        Circuit circuit = this.circuits.get(link);
         if (circuit == null) {
             return null;
         }
@@ -234,10 +554,24 @@ final class Circuits {
             list.add(entry);
         }
         tag.put("watch", list);
+        tag.putInt("version", 2);
+        if (circuit.ramp != 0) {
+            tag.putInt("ramp", circuit.ramp);
+            ListTag ramp = new ListTag();
+            for (BlockPos pos : circuit.rampWatch) {
+                CompoundTag entry = new CompoundTag();
+                entry.putLong("offset", pos.subtract(origin).asLong());
+                ramp.add(entry);
+            }
+            tag.put("ramp_watch", ramp);
+        }
         return tag;
     }
 
     void read(AiVehicle.Link link, CompoundTag tag, BlockPos origin, Rotation rotation) {
+        if (tag.getInt("version") < 2) {
+            return; // checked before levels were looked at: checked again
+        }
         List<Watch> watch = new ArrayList<>();
         ListTag list = tag.getList("watch", Tag.TAG_COMPOUND);
         for (int i = 0; i < Math.min(list.size(), 4096); i++) {
@@ -246,6 +580,17 @@ final class Circuits {
             BlockPos pos = origin.offset(BlockPos.of(entry.getLong("offset")).rotate(rotation));
             watch.add(new Watch(pos, new Print(state, entry.getBoolean("spinning"))));
         }
-        circuits.put(link, new Circuit(watch));
+        Circuit circuit = new Circuit(watch);
+        circuit.ramp = Math.clamp(tag.getInt("ramp"), -1, 1);
+        if (circuit.ramp != 0) {
+            List<BlockPos> rampWatch = new ArrayList<>();
+            ListTag ramp = tag.getList("ramp_watch", Tag.TAG_COMPOUND);
+            for (int i = 0; i < Math.min(ramp.size(), 4096); i++) {
+                rampWatch.add(origin.offset(BlockPos.of(ramp.getCompound(i).getLong("offset")).rotate(rotation)));
+            }
+            circuit.rampWatch = List.copyOf(rampWatch);
+        }
+        circuits.put(link, circuit);
+        pair();
     }
 }

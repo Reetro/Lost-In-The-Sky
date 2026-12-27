@@ -28,6 +28,19 @@ final class Motion {
     final double tiltZ;
     /** Resting on something: blocks right under it. The ground holds it up and grips it. */
     boolean onGround;
+    /**
+     * Not clear of the ground, though nothing of it may touch (wheels on suspension hold the body up off it): it can't
+     * be flying. Set by the vehicle; {@link #onGround} implies it for the pilot.
+     */
+    boolean nearGround;
+
+    /** How far clear of the ground under it (blocks), as the vehicle measures it; infinite if not known. */
+    double clearance = Double.POSITIVE_INFINITY;
+
+    /** On the ground for flying's sake: touching it or not clear of it. */
+    boolean grounded() {
+        return onGround || nearGround;
+    }
 
     Motion(Quaterniondc orientation, Vector3dc velocity, Vector3dc spin) {
         Vector3d x = orientation.transform(new Vector3d(1.0, 0.0, 0.0));

@@ -110,6 +110,15 @@ final class Pilot {
     private double loiterSide;
 
     /** Which way its front is, in the vehicle's level frame. */
+    /** Its front as it's told (the controller's), in its level frame. */
+    double hintX() {
+        return hintX;
+    }
+
+    double hintZ() {
+        return hintZ;
+    }
+
     void setHint(double x, double z) {
         hintX = x;
         hintZ = z;
@@ -163,6 +172,45 @@ final class Pilot {
         minSpeed = speed;
     }
 
+    /** The minimum speed as set (0 if not known), for saving. */
+    double minSpeedSet() {
+        return minSpeed;
+    }
+
+    /**
+     * What holds it up standing still with everything at rest ({@code restUp}, blocks/s², from the forces) and its weight
+     * ({@code gravity}): it hovers only if that and what its controls lift standing still carry its weight.
+     */
+    void setLift(double restUp, double gravity) {
+        this.restUp = restUp;
+        this.gravity = gravity;
+    }
+
+    double restUp() {
+        return restUp;
+    }
+
+    double gravity() {
+        return gravity;
+    }
+
+    private double restUp;
+    private double gravity = Double.NaN;
+    /** What it must carry of its weight standing still to count as hovering. */
+    private static final double HOVER_SHARE = 0.9;
+    /** Rolling on the ground needing speed to fly: past this share of its minimum speed, the nose comes up. */
+    private static final double ROTATE = 1.05;
+    /** Flying on its lift, it never aims lower than this far over the ground (blocks). */
+    private static final double CRUISE_CLEARANCE = 30.0;
+    /** Flying on its lift, an engine never goes below this. */
+    private static final double FLYING_FLOOR = 0.6;
+    private boolean rolling;
+
+    /** On a take-off run: on the ground, needing speed to fly, running up to it. */
+    boolean rolling() {
+        return rolling;
+    }
+
     double minSpeed() {
         return minSpeed > 0.0 ? minSpeed : DEFAULT_MIN_SPEED;
     }
@@ -198,7 +246,16 @@ final class Pilot {
         return accel[axis];
     }
 
-    double forwardSpeed(Motion motion) {
+    /** Its front, in its level heading frame (as {@link Motion}'s axes 0 and 2). */
+    double forwardX() {
+        return forwardX;
+    }
+
+    double forwardZ() {
+        return forwardZ;
+    }
+
+        double forwardSpeed(Motion motion) {
         return motion.speed[0] * forwardX + motion.speed[2] * forwardZ;
     }
 
@@ -265,14 +322,17 @@ final class Pilot {
         hasForward = ahead > 0.01;
         canReverse = back > ahead * 0.3;
         canSlide = slide > ahead * 0.5;
-        canFly = up > 0.3;
+        // Something lifts it, or its own lift does once it's fast enough (a plane's wings aren't a control).
+        canFly = up > 0.3 || minSpeed > 0.0;
         double still = 0.0;
         for (Control c : controls) {
             if (c.learnedSpeed == 0.0) {
                 still += Math.abs(c.effect[Motion.UP]);
             }
         }
-        hovers = still > 0.3;
+        // Measured as forces (held still), lift is the whole of it, so it's set against the weight; measured as a
+        // change in motion (the old way, gravity unknown), any lift at all was over its weight.
+        hovers = Double.isNaN(gravity) ? still > 0.3 : restUp + still >= HOVER_SHARE * gravity;
         // Only something flying on its lift steers by tipping: a balloon or a car only rocks.
         canBank = needsSpeed() && tips(controls, true);
         canPitch = needsSpeed() && tips(controls, false);
@@ -375,6 +435,7 @@ final class Pilot {
 
     /** Holds its height with the controls learned so far, leaving one alone. */
     void hold(Motion motion, List<Control> controls, @Nullable Control except, double climb) {
+        noReverse = false;
         double[] want = new double[Motion.AXES];
         double[] weight = new double[Motion.AXES];
         want[Motion.UP] = climb;
@@ -388,6 +449,7 @@ final class Pilot {
      * drives it forward (set by the caller): for the air test, where stopping isn't an option.
      */
     void level(Motion motion, List<Control> controls, @Nullable Control except) {
+        noReverse = needsSpeed();
         double[] want = new double[Motion.AXES];
         double[] weight = new double[Motion.AXES];
         // Something that tips it is how it climbs: pulling up straight to stop a sink is how planes stall.
@@ -406,10 +468,40 @@ final class Pilot {
         mayPark = park;
     }
 
+    /**
+     * Flying on its lift: nothing that pushes it backward is used. It stays up only by moving, so slowing it with reverse
+     * thrust would drop it. Set by
+     * {@link #drive} each tick, cleared by the other ways of steering it.
+     */
+    private boolean noReverse;
+    /** Set by the caller around a {@link #drive}: nothing that pushes backward is used then, on the ground too. */
+    private boolean reverseForbidden;
+
+    void forbidReverse(boolean forbid) {
+        reverseForbidden = forbid;
+    }
+
+    /** The lowest a control may be set to now: in flight on its lift, an engine only from off up the way that pushes it forward. */
+    private double low(Control c) {
+        return noReverse && drives(c) && along(c) > 0.0 ? Math.max(c.min, 0.0) : c.min;
+    }
+
+    private double high(Control c) {
+        return noReverse && drives(c) && along(c) <= 0.0 ? 0.0 : 1.0;
+    }
+
     /** @param toPoint world vector to where to head, {@code range} how close is close enough */
     void drive(Motion motion, List<Control> controls, Vector3dc toPoint, double range, boolean careful, boolean brake) {
         // Held up only by moving: it can't stop in the air, so near the point it circles round it instead.
-        boolean flying = needsSpeed() && !motion.onGround;
+        boolean flying = needsSpeed() && !motion.grounded();
+        // On the ground needing speed to fly: a take-off, full ahead until it's fast enough, then the nose up.
+        rolling = needsSpeed() && motion.grounded() && !brake;
+        noReverse = flying || rolling || reverseForbidden;
+        if (flying && toPoint.y() < CRUISE_CLEARANCE - motion.clearance) {
+            // Flying on its lift it can't stop, and a goal on the ground is no height to fly at: never lower than
+            // this far over the ground under it, wherever the goal is.
+            toPoint = new Vector3d(toPoint.x(), CRUISE_CLEARANCE - motion.clearance, toPoint.z());
+        }
         boolean wasLoitering = loitering;
         loitering = false;
         // Only where it's to stay: on the way, the point it steers for is always a little ahead.
@@ -430,7 +522,7 @@ final class Pilot {
         double distance = Math.hypot(x, z);
         double left = Math.max(0.0, distance - range);
         // There and stopped: shut everything down but what holds it up, until it's some way off again.
-        parked = mayPark && !flying && (parked ? left <= RESTART : left <= 0.0
+        parked = mayPark && !flying && !rolling && (parked ? left <= RESTART : left <= 0.0
                 && Math.hypot(motion.speed[0], motion.speed[2]) < PARK_SPEED && Math.abs(motion.speed[Motion.YAW]) < PARK_TURN);
         if (parked) {
             hold(motion, controls, null, Math.clamp(toPoint.y() * 0.25, -MAX_CLIMB, MAX_CLIMB));
@@ -450,9 +542,10 @@ final class Pilot {
         if (brake) {
             fast = 0.0;
         }
-        if (flying) {
-            // It flies at the speed it was tested at (its minimum is a share of that); slower and it sinks.
-            fast = Math.max(fast, minSpeed() * CRUISE);
+        if (flying || rolling) {
+            // It flies at the speed it was tested at (its minimum is a share of that); slower and it sinks. On the
+            // ground it runs up to that whatever's ahead and however near the goal is (it can't stop in the air).
+            fast = Math.max(rolling ? 0.0 : fast, minSpeed() * CRUISE);
             left = Math.max(left, 1.0);
         }
         if (distance > 1.0E-6 && hasForward && left > 0.0) {
@@ -506,6 +599,36 @@ final class Pilot {
             weight[Motion.YAW] *= STEADY;
         }
         apply(motion, controls, want, weight, null);
+        if (flying && Math.abs(forwardSpeed(motion)) < minSpeed() * CRUISE) {
+            // Flying on its lift and not yet up to cruising speed: everything that pushes it along stays full. An
+            // engine that also tips it (a propeller line pointing a little up) is never eased off to pitch it: slow,
+            // that looks cheaper to the solver than the surfaces, and losing speed is how it falls.
+            for (Control c : controls) {
+                if (drives(c) && along(c) > 0.0) {
+                    c.value = 1.0;
+                }
+            }
+        } else if (flying) {
+            // Faster than that it may ease off, but never so far it can't keep flying.
+            for (Control c : controls) {
+                if (drives(c) && along(c) > 0.0) {
+                    c.value = Math.max(c.value, FLYING_FLOOR);
+                }
+            }
+        }
+        if (rolling) {
+            // A take-off run is full ahead: easing up to it wastes the runway. What only works on the move is left
+            // alone until it's fast enough to fly: slow, a surface does next to nothing, so levelling with it puts
+            // it hard over, and on the ground that's only drag.
+            boolean rotating = Math.abs(forwardSpeed(motion)) >= minSpeed() * ROTATE;
+            for (Control c : controls) {
+                if (drives(c) && along(c) > 0.0) {
+                    c.value = 1.0;
+                } else if (c.learnedSpeed != 0.0 && !rotating) {
+                    c.value = 0.0;
+                }
+            }
+        }
     }
 
     /** How fast it last wanted to climb (blocks/s). */
@@ -567,7 +690,7 @@ final class Pilot {
         double speed = Math.abs(forwardSpeed(motion));
         double turn = Math.abs(motion.speed[Motion.YAW]);
         // Only once it's really turning: just starting a turn, it looks far wider than it is.
-        if (Math.abs(wantedTurn) < MAX_TURN * 0.9 || speed < 1.0 || turn < MEASURED_TURN || motion.onGround) {
+        if (Math.abs(wantedTurn) < MAX_TURN * 0.9 || speed < 1.0 || turn < MEASURED_TURN || motion.grounded()) {
             return;
         }
         double radius = Math.min(speed / turn, MAX_TURN_RADIUS);
@@ -584,11 +707,14 @@ final class Pilot {
         double speed = forwardSpeed(motion);
         double across = 0.0;
         double along = 0.0;
-        if (canBank && Math.abs(speed) > 1.0 && !motion.onGround) {
+        if (canBank && Math.abs(speed) > 1.0 && !motion.grounded()) {
             // Turning at w needs v x w toward the inside; the inside of a positive turn is the negative side.
             across = Math.clamp(-speed * want[Motion.YAW] / GRAVITY, -MAX_BANK, MAX_BANK);
         }
-        if (canPitch && flying) {
+        if (canPitch && rolling) {
+            // Taking off: level until it's fast enough to fly, then nose up.
+            along = Math.abs(speed) >= minSpeed() * ROTATE ? -MAX_PITCH : 0.0;
+        } else if (canPitch && flying) {
             // Nose up leans its up backward: along the climb it wants, and more by how far its climb is off that.
             // Too slow: nose down to pick up speed, whatever the climb wanted.
             // Climbing trades speed for height, so it only climbs with speed to spare: slow, it's all nose down.
@@ -685,7 +811,9 @@ final class Pilot {
                     double low = c.min < 0.0 || c.partner != null ? -c.range : c.netPosition();
                     next = Math.clamp(next, Math.min(0.0, low - settled[i]), Math.max(0.0, c.range - settled[i]));
                 } else {
-                    next = Math.clamp(next, (c.min - settled[i]) / lead, (1.0 - settled[i]) / lead);
+                    double low = low(c);
+                    double high = high(c);
+                    next = Math.clamp(next, Math.min(0.0, (low - settled[i]) / lead), Math.max(0.0, (high - settled[i]) / lead));
                 }
                 double delta = next - change[i];
                 for (int a = 0; a < Motion.AXES; a++) {
@@ -716,7 +844,7 @@ final class Pilot {
             } else if (size[i] <= 1.0E-12) {
                 c.value *= 0.9; // of no use right now: let it rest
             } else {
-                double next = Math.clamp(settled[i] + change[i] * lead(c), c.min, 1.0);
+                double next = Math.clamp(settled[i] + change[i] * lead(c), low(c), high(c));
                 // Ease back what isn't needed, so controls that cancel out don't creep up against each other.
                 boolean holds = Math.abs(c.effect[Motion.UP]) > 0.3;
                 c.value = holds ? next : next * 0.985;

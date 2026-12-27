@@ -17,6 +17,9 @@ final class PhysicsLock {
     private static boolean resolved;
     private static Method get;
     private static Method isLocked;
+    /** {@code draggingSessions} (player -> session) and each session's {@code subLevel}; null if not found. */
+    private static java.lang.reflect.Field sessions;
+    private static java.lang.reflect.Field sessionSubLevel;
 
     private PhysicsLock() {
     }
@@ -35,6 +38,32 @@ final class PhysicsLock {
         }
     }
 
+    /**
+     * Being dragged with the staff right now: carried through the air at speed, a vehicle would look like it's flying.
+     * False if that can't be read.
+     */
+    static boolean isDragged(ServerLevel level, SubLevel subLevel) {
+        if (!resolve() || sessions == null) {
+            return false;
+        }
+        try {
+            Object handler = get.invoke(null, level);
+            if (handler == null) {
+                return false;
+            }
+            for (Object session : ((java.util.Map<?, ?>) sessions.get(handler)).values()) {
+                if (sessionSubLevel.get(session) == subLevel) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            LostInTheSky.LOGGER.warn("Could not read Physics Staff dragging; ignoring it from now on", e);
+            sessions = null;
+            return false;
+        }
+    }
+
     private static synchronized boolean resolve() {
         if (!resolved) {
             resolved = true;
@@ -42,6 +71,15 @@ final class PhysicsLock {
                 Class<?> handler = Class.forName(HANDLER);
                 get = handler.getMethod("get", ServerLevel.class);
                 isLocked = handler.getMethod("isLocked", SubLevel.class);
+                try {
+                    sessions = handler.getDeclaredField("draggingSessions");
+                    sessions.setAccessible(true);
+                    sessionSubLevel = Class.forName(HANDLER + "$DragSession").getDeclaredField("subLevel");
+                    sessionSubLevel.setAccessible(true);
+                } catch (ReflectiveOperationException | RuntimeException e) {
+                    LostInTheSky.LOGGER.warn("Physics Staff dragging not found; dragged AI vehicles won't be told apart", e);
+                    sessions = null;
+                }
             } catch (ReflectiveOperationException | LinkageError e) {
                 LostInTheSky.LOGGER.warn("Physics Staff lock not found; AI controllers will ignore it", e);
                 get = null;

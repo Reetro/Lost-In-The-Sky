@@ -252,6 +252,14 @@ public final class CreateControls {
         return now;
     }
 
+    /** Forgets when it last switched, so the next switch isn't held back. */
+    static void maySwitchNow(Level level, BlockPos pos) {
+        Map<BlockPos, Long> switched = SWITCHED.get(level);
+        if (switched != null) {
+            switched.remove(pos);
+        }
+    }
+
     private static boolean maySwitch(Level level, BlockPos pos) {
         Map<BlockPos, Long> switched = SWITCHED.get(level);
         Long last = switched == null ? null : switched.get(pos);
