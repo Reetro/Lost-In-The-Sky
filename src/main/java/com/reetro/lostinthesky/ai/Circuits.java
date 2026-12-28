@@ -166,6 +166,7 @@ final class Circuits {
         /** How long it has been held past an end (ticks), so it's surely there. */
         private int pastEnd;
         private int pressing;
+        private int pressedLast;
 
         Ramp(AiVehicle.Link up, AiVehicle.Link down) {
             this.up = up;
@@ -220,10 +221,16 @@ final class Circuits {
          * so it's surely there.
          */
         int next(double wanted, int ticks) {
+            // Every tick held counts in full: if a press really starts late, the level is under the count, never over
+            // (over, toward the top, is where something may stop).
+            // Going down, the first call of a press counts a little less (it starts late too): the count then stays at
+            // or over the real level, so raising it to a count never takes the real level past it.
+            double moved = pressing == -1 && pressedLast != -1 ? Math.max(0.0, ticks - LOWER_LATE) : ticks;
+            pressedLast = pressing;
             if (pressing == 1) {
-                position = Math.min(1.0, position + ticks / upTicks);
+                position = Math.min(1.0, position + moved / upTicks);
             } else if (pressing == -1) {
-                position = Math.max(0.0, position - ticks / downTicks);
+                position = Math.max(0.0, position - moved / downTicks);
             }
             if (position < 1.0E-6) {
                 position = 0.0;
@@ -245,9 +252,11 @@ final class Circuits {
                 return pressing;
             }
             if (want <= 0.0 && position <= 0.0 || want >= 1.0 && position >= 1.0) {
-                // At an end: held a little past it, then let go.
-                double travel = want <= 0.0 ? downTicks : upTicks;
-                if (pastEnd < travel * PAST_END + PAST_END_TICKS) {
+                // At an end: held past it, then let go. To the bottom a whole run more: the count drifts from where
+                // it really is with every short press (each starts a moment late), and off has to be really off; it's
+                // where the count is put right, too.
+                double past = want <= 0.0 ? downTicks * (1.0 + PAST_END) : upTicks * PAST_END;
+                if (pastEnd < past + PAST_END_TICKS) {
                     pastEnd += ticks;
                     pressing = want <= 0.0 ? -1 : 1;
                     // Its count is already at the end: holding on doesn't move it.
@@ -258,8 +267,14 @@ final class Circuits {
                 return 0;
             }
             pastEnd = 0;
-            double half = 0.5 * ticks / Math.min(upTicks, downTicks);
-            pressing = position < want - half ? 1 : position > want + half ? -1 : 0;
+            // Small changes are let be: every press is a little off, so fewer, longer ones drift less.
+            double band = Math.max(0.5 * ticks / Math.min(upTicks, downTicks), DEAD_BAND);
+            if (want <= 0.0 || want >= 1.0) {
+                band = 0.0; // an end: all the way, then held past it
+            } else if (pressing != 0) {
+                band = 0.5 * ticks / Math.min(upTicks, downTicks); // once going, all the way to it
+            }
+            pressing = position < want - band ? 1 : position > want + band ? -1 : 0;
             return pressing;
         }
 
@@ -294,6 +309,10 @@ final class Circuits {
     /** Held past an end this share of a full run, and this many ticks, to be sure it's there. */
     private static final double PAST_END = 0.2;
     private static final int PAST_END_TICKS = 6;
+    /** It isn't moved for a change under this share of its range. */
+    private static final double DEAD_BAND = 0.05;
+    /** A press down counts this many ticks less (it starts late). */
+    private static final double LOWER_LATE = 2.0;
 
     /**
      * Forgets how controls no longer linked are wired (a key dropped as a second binding of another, a block unlinked):

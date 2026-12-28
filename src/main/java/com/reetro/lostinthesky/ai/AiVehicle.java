@@ -4,6 +4,7 @@ import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
 import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.api.SubLevelHelper;
 import dev.ryanhcode.sable.api.physics.handle.RigidBodyHandle;
+import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import dev.ryanhcode.sable.companion.math.BoundingBox3ic;
 import com.reetro.lostinthesky.ai.graph.AiContext;
 import dev.ryanhcode.sable.sublevel.SubLevel;
@@ -316,6 +317,8 @@ final class AiVehicle {
         stopStill();
         crashed = null;
         tuner.reset();
+        pilot.attitude.forget();
+        autopilot.reset();
         // How each is wired is kept: only what it does is forgotten. A link made again is checked again.
         circuits.cancelCheck();
         for (Control control : controls.values()) {
@@ -340,6 +343,19 @@ final class AiVehicle {
         lines.add(forces == null ? "forces: not read" : String.format(java.util.Locale.ROOT,
                 "forces now (from everything but gravity): along %+.2f, up %+.2f, across %+.2f, turn %+.3f, tip %+.3f %+.3f%s",
                 forces[0], forces[1], forces[2], forces[3], forces[4], forces[5], overstressedNow ? " | OVERSTRESSED" : ""));
+        if (lastPlane != null && pilot.needsSpeed() && !motion.grounded()) {
+            lines.add(String.format(java.util.Locale.ROOT, "autopilot: %s | bank %+.2f, nose %+.2f, throttle %.2f, turn %+.3f, holding y %.0f",
+                    lastPlane.why(), lastPlane.bank(), lastPlane.noseUp(), lastPlane.throttle(), lastPlane.turnRate(), lastPlane.height()));
+            lines.add("attitude: " + pilot.attitude.describe());
+            lines.add("assist: " + assist.describe());
+        }
+        if (pilot.needsSpeed()) {
+            StringBuilder legs = new StringBuilder();
+            for (Vector3d p : autopilot.route()) {
+                legs.append(String.format(java.util.Locale.ROOT, " (%.0f %.0f %.0f)", p.x, p.y, p.z));
+            }
+            lines.add("route: " + autopilot.routeNote() + (legs.isEmpty() ? "" : ", through" + legs));
+        }
         lines.add(String.format(java.util.Locale.ROOT, "ground: ray down %s, standing %s, clear of it %.1f (heightmap %.1f)",
                 Double.isFinite(rayDown) ? String.format(java.util.Locale.ROOT, "%.1f", rayDown) : "nothing",
                 Double.isNaN(restRay) ? "not seen" : String.format(java.util.Locale.ROOT, "%.1f", restRay), heightNow, aboveRest(clearanceNow)));
@@ -789,6 +805,20 @@ final class AiVehicle {
             controller.setChanged();
         }
         tickFiring(level);
+        if (!outputsOn && level.getGameTime() % 100 == 0 && forces != null && Math.hypot(forces[0], forces[2]) > STILL_PUSHED) {
+            // Off, yet still pushed along: a stored level left up (its count drifted, or nothing answered the keys
+            // while it was held): run it all the way down again.
+            for (Link link : controls.keySet()) {
+                Circuits.Ramp ramp = circuits.ramp(link);
+                if (ramp != null && !lowering.containsKey(ramp.down) && level.isLoaded(link.pos())) {
+                    ramp.lose();
+                    output(link, 0.0);
+                    lowering.put(ramp.down, level.getGameTime() + LOWER_TICKS);
+                    com.reetro.lostinthesky.LostInTheSky.LOGGER.info("[Ship AI] switched off but still pushed along ({}): running {} down again",
+                            String.format(java.util.Locale.ROOT, "%.1f", Math.hypot(forces[0], forces[2])), controlLabel(link));
+                }
+            }
+        }
         if (!lowering.isEmpty()) {
             lowering.entrySet().removeIf(entry -> {
                 Link up = null;
@@ -801,6 +831,10 @@ final class AiVehicle {
                 Circuits.Ramp ramp = up == null ? null : circuits.ramp(up);
                 boolean done = outputsOn || ramp == null || level.getGameTime() >= entry.getValue() || ramp.next(0.0, 1) != -1;
                 output(entry.getKey(), done ? 0.0 : 1.0);
+                if (done && !outputsOn) {
+                    com.reetro.lostinthesky.LostInTheSky.LOGGER.info("[Ship AI] switched off: {} run down to the bottom{}", controlLabel(entry.getKey()),
+                            level.getGameTime() >= entry.getValue() ? " (gave up waiting)" : "");
+                }
                 return done;
             });
         }
@@ -869,7 +903,8 @@ final class AiVehicle {
         forces = level() == null ? null : ForceSensor.read(level(), subLevel, motion);
         learner.setForces(forces);
         // Flying on what it learned: every tick of it refines what each control does (see FlightTuner).
-        if (forces != null && airLearned && !learner.running() && !motion.grounded() && !pilot.hovers() && !tuner.recovering()) {
+        if (forces != null && airLearned && !learner.running() && !motion.grounded() && !pilot.hovers() && !tuner.recovering()
+                && !planeFlying()) {
             tuner.observe(list, forces, pilot, motion);
             if (tuner.takeChanged() && level().getGameTime() % 200 == 0) {
                 controller.setChanged();
@@ -978,8 +1013,17 @@ final class AiVehicle {
 
     /** Call last every tick: passes what it decided on to the controls. */
     void output(ServerLevel level) {
-        if (active) {
+        // Not flying on the autopilot this tick: no help from the assist.
+        if (level.getGameTime() != assistTick) {
+            assist.off();
+            pilot.attitude.freeze(false);
+        }
+        // The autopilot flying it keeps its own limits; the older safety layer and cutter limits are for the rest.
+        if (active && !planeFlying()) {
             guardFlight(level);
+        }
+        if (active && pilot.needsSpeed() && !learning() && !planeFlying()) {
+            limitCutters();
         }
         if (active && level.getGameTime() % OUTPUT_TICKS == 0) {
             controls.forEach((link, control) -> {
@@ -1047,6 +1091,14 @@ final class AiVehicle {
             gridCell = cell;
             gridTime = level.getGameTime();
         }
+        // Flying on its lift: the autopilot has it, toward wherever the goal is now, round it when there.
+        // Once the autopilot has it, it keeps it until it has been on the ground a second (a bounce or a knock reads as
+        // ground for a moment, and handing it to the take-off roll then spins it round).
+        groundedTicks = motion.grounded() ? groundedTicks + 1 : 0;
+        if (pilot.needsSpeed() && (!motion.grounded() || planeFlying() && groundedTicks < GROUNDED_HANDBACK)) {
+            holdPoint = null;
+            return planeFly(level, middleGoal, range);
+        }
         // Something that can't stop in the air circles its goal: near it, the circle is the pilot's, not a path's (the
         // path only counts as at its end within a cell or so, so it would keep sending it back to the middle).
         if (pilot.needsSpeed() && !motion.grounded()
@@ -1057,21 +1109,255 @@ final class AiVehicle {
             pilot.drive(motion, list, new Vector3d(middleGoal).sub(middle), range, true, false);
             return pilot.loitering();
         }
+        if (pilot.needsSpeed() && motion.grounded()) {
+            prepareRoute(level, middleGoal);
+        }
+        // Rolling fast enough to fly: the assist helps it off the ground, wings level, climbing.
+        if (pilot.needsSpeed() && motion.grounded() && Math.hypot(velocity.x(), velocity.z()) > pilot.minSpeed() * 1.1) {
+            assistToward(level, 0.0, 0.0, middle.y + 40.0);
+        }
         PathFollower.Orders orders = navigator.update(grid, middle, velocity, middleGoal, range, radius, halfHeight, flat);
         pilot.setTopSpeed(Math.min(orders.speed(), controller.topSpeed()));
         pilot.setMayPark(orders.stop());
         pilot.setRunway(orders.runway());
-        pilot.drive(motion, list, new Vector3d(orders.point()).sub(middle), orders.range(), orders.careful(), orders.brake());
+        boolean brake = orders.brake();
+        if (brake && pilot.needsSpeed() && motion.grounded()) {
+            // On its way to flying: the route's brakes are for something that can stop and climb (not at the route's
+            // height yet, or its shape sweeping along the ground it's rolling on). It brakes only for something in
+            // its way.
+            brake = blockedAhead();
+        }
+        pilot.drive(motion, list, new Vector3d(orders.point()).sub(middle), orders.range(), orders.careful(), brake);
         return pilot.parked() || pilot.loitering();
+    }
+
+    /**
+     * Something solid straight ahead along the way it's going, within a second and a half of travel and its own size
+     * (its own ship and joined ones not counted), from the controller and from its middle.
+     */
+    private boolean blockedAhead() {
+        double speed = Math.hypot(velocity.x(), velocity.z());
+        if (speed < 1.0 || level() == null || subLevel == null) {
+            return false;
+        }
+        double dx = velocity.x() / speed;
+        double dz = velocity.z() / speed;
+        double reach = Math.min(128.0, speed * 1.5 + radius + 4.0);
+        SubLevel own = subLevel;
+        java.util.Collection<SubLevel> joined = SubLevelHelper.getConnectedChain(own);
+        for (Vector3d from : List.of(controllerPosition(), middle(subLevel))) {
+            net.minecraft.world.phys.Vec3 start = new net.minecraft.world.phys.Vec3(from.x, from.y, from.z);
+            net.minecraft.world.phys.Vec3 end = new net.minecraft.world.phys.Vec3(from.x + dx * reach, from.y, from.z + dz * reach);
+            if (!level().hasChunkAt(net.minecraft.core.BlockPos.containing(end))) {
+                continue;
+            }
+            net.minecraft.world.level.ClipContext clip = new net.minecraft.world.level.ClipContext(start, end,
+                    net.minecraft.world.level.ClipContext.Block.COLLIDER, net.minecraft.world.level.ClipContext.Fluid.NONE,
+                    net.minecraft.world.phys.shapes.CollisionContext.empty());
+            var extension = (dev.ryanhcode.sable.mixinterface.clip_overwrite.ClipContextExtension) clip;
+            extension.sable$setIgnoredSubLevel(own);
+            extension.sable$setSubLevelIgnoring(ship -> ship == own || joined.contains(ship));
+            if (level().clip(clip).getType() != net.minecraft.world.phys.HitResult.Type.MISS) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Stops where it is and stays up. */
     void holdStill() {
+        if (pilot.needsSpeed() && !motion.grounded() && subLevel != null && level() instanceof ServerLevel level) {
+            // It can't stop in the air: it circles where it was when told to hold.
+            if (holdPoint == null) {
+                holdPoint = middle(subLevel);
+            }
+            planeFly(level, holdPoint, HOLD_RANGE);
+            return;
+        }
+        holdPoint = null;
+        autopilot.reset();
         navigator.reset();
         pilot.setMayPark(true);
         pilot.setRunway(0.0);
         pilot.drive(motion, list, new Vector3d(), 1.0, true, true);
     }
+
+    // ---------------------------------------------------------------- flying on its lift
+
+    private final PlaneAutopilot autopilot = new PlaneAutopilot();
+    /** Where it circles while told to hold still in the air. */
+    @Nullable
+    private Vector3d holdPoint;
+    @Nullable
+    private PlaneAutopilot.Command lastPlane;
+    private static final double HOLD_RANGE = 16.0;
+
+    /** A tick of the autopilot toward {@code goal} (world, for its middle); true once it's circling it. */
+    private boolean planeFly(ServerLevel level, Vector3dc goal, double range) {
+        Vector3d middle = middle(subLevel);
+        planeFlyingTick = level.getGameTime();
+        if (subLevel instanceof ServerSubLevel server) {
+            autopilot.setLateral(assist.lateral(Math.hypot(velocity.x(), velocity.z()), AeroProbe.gravity(server)));
+        }
+        PlaneAutopilot.Command command = autopilot.update(middle.x, middle.y, middle.z, velocity.x(), velocity.y(), velocity.z(),
+                goal.x(), goal.y(), goal.z(), range, pilot.minSpeed(), heightNow,
+                (x, y, z, dx, dz, length, reach) -> highestAhead(level, x, y, z, dx, dz, length, reach),
+                (x, y, z, dx, dy, dz, length) -> probe(level, x, y, z, dx, dy, dz, length),
+                planner(level), TICK);
+        lastPlane = command;
+        pilot.fly(motion, list, command);
+        assistToward(level, command.bank(), command.turnRate(), command.height());
+        return command.circling();
+    }
+
+    /** Fly-by-wire on top of the physics, toward what the autopilot asks (see FlightAssist). */
+    private final FlightAssist assist = new FlightAssist();
+    private long assistTick = Long.MIN_VALUE;
+
+    private void assistToward(ServerLevel level, double bank, double turnRate, double height) {
+        if (!(subLevel instanceof ServerSubLevel server)) {
+            return;
+        }
+        if (level.getGameTime() % 20 == 0) {
+            assist.setLift(liftPerSpeedSquared(server));
+        }
+        assist.update(middle(subLevel), velocity, subLevel.logicalPose().orientation(),
+                new Vector3d(pilot.forwardX(), 0.0, pilot.forwardZ()), bank, turnRate, height, pilot.minSpeed(),
+                AeroProbe.gravity(server), TICK);
+        assistTick = level.getGameTime();
+        pilot.attitude.freeze(assist.on());
+    }
+
+    /** The best lift its wings give now (at nose angles up to 0.25), per (blocks/s)², from its blocks as they are. */
+    private double liftPerSpeedSquared(ServerSubLevel server) {
+        double speed = 20.0;
+        double best = Double.NaN;
+        for (double nose = 0.0; nose <= 0.25 + 1.0E-9; nose += 0.05) {
+            double[] a = AeroProbe.at(server, motion, AeroProbe.airflow(motion, server, pilot.forwardX(), pilot.forwardZ(), speed, nose));
+            if (a != null) {
+                best = Double.isNaN(best) ? a[Motion.UP] : Math.max(best, a[Motion.UP]);
+            }
+        }
+        return Double.isNaN(best) ? Double.NaN : Math.max(0.0, best) / (speed * speed);
+    }
+
+    /** From the physics thread, every sub-step: the assist's share. */
+    void physicsTick(RigidBodyHandle handle, double dt) {
+        Vector3d addVelocity = new Vector3d();
+        Vector3d addSpin = new Vector3d();
+        assist.step(handle.getLinearVelocity(new Vector3d()), handle.getAngularVelocity(new Vector3d()), dt, addVelocity, addSpin);
+        if (addVelocity.lengthSquared() > 0.0 || addSpin.lengthSquared() > 0.0) {
+            handle.addLinearAndAngularVelocity(addVelocity, addSpin);
+        }
+    }
+
+    boolean planeFlyingNow() {
+        return planeFlying();
+    }
+
+    /** The route the autopilot is flying (from the leg it's on), for {@code /shippath}. */
+    List<Vector3d> planeRoute() {
+        return autopilot.route();
+    }
+
+    double size() {
+        return radius;
+    }
+
+    private int groundedTicks;
+    private static final int GROUNDED_HANDBACK = 20;
+
+    /** The last tick the autopilot flew it: nothing else touches the controls then. */
+    private long planeFlyingTick = Long.MIN_VALUE;
+
+    private boolean planeFlying() {
+        return level() != null && level().getGameTime() - planeFlyingTick <= 1;
+    }
+
+    /** Route searches through the world as it is now, kept clear by its size. */
+    private PlaneAutopilot.Planner planner(ServerLevel level) {
+        SubLevel own = subLevel;
+        double reach = radius + 4.0;
+        return (from, to, margin) -> new PlaneRoute(new PlaneSpace(level, own, from, to), from, to, reach + margin, PlaneAutopilot.CLEARANCE,
+                level.getMinBuildHeight(), level.getMaxBuildHeight() - 24.0);
+    }
+
+    /**
+     * On the take-off roll: the route is planned before it's up, from a point ahead of it at a safe height, so it knows
+     * where it's going the moment it flies.
+     */
+    private void prepareRoute(ServerLevel level, Vector3dc goal) {
+        Vector3d middle = middle(subLevel);
+        double speed = Math.hypot(velocity.x(), velocity.z());
+        Vector3d forward = speed > 1.0 ? new Vector3d(velocity.x() / speed, 0.0, velocity.z() / speed)
+                : new Vector3d(pilot.forwardX() * motion.cos - pilot.forwardZ() * motion.sin, 0.0,
+                pilot.forwardX() * motion.sin + pilot.forwardZ() * motion.cos);
+        autopilot.prepare(middle, forward, goal.x(), goal.y(), goal.z(), pilot.minSpeed(), planner(level));
+    }
+
+    /** How far a ray gets before it hits a block or another vehicle (its own ship and joined ones not counted). */
+    private double probe(ServerLevel level, double x, double y, double z, double dx, double dy, double dz, double length) {
+        SubLevel own = subLevel;
+        java.util.Collection<SubLevel> joined = SubLevelHelper.getConnectedChain(own);
+        net.minecraft.world.phys.Vec3 start = new net.minecraft.world.phys.Vec3(x, y, z);
+        // From the front of its body, so its own size isn't in the way.
+        double skip = Math.min(radius, length * 0.5);
+        for (double from = skip; from < length; from += 32.0) {
+            double to = Math.min(length, from + 32.0);
+            net.minecraft.world.phys.Vec3 a = start.add(dx * from, dy * from, dz * from);
+            net.minecraft.world.phys.Vec3 b = start.add(dx * to, dy * to, dz * to);
+            if (!level.hasChunkAt(net.minecraft.core.BlockPos.containing(b))) {
+                return Double.POSITIVE_INFINITY;
+            }
+            net.minecraft.world.level.ClipContext clip = new net.minecraft.world.level.ClipContext(a, b,
+                    net.minecraft.world.level.ClipContext.Block.COLLIDER, net.minecraft.world.level.ClipContext.Fluid.ANY,
+                    net.minecraft.world.phys.shapes.CollisionContext.empty());
+            var extension = (dev.ryanhcode.sable.mixinterface.clip_overwrite.ClipContextExtension) clip;
+            extension.sable$setIgnoredSubLevel(own);
+            extension.sable$setSubLevelIgnoring(ship -> ship == own || joined.contains(ship));
+            var hit = level.clip(clip);
+            if (hit.getType() != net.minecraft.world.phys.HitResult.Type.MISS) {
+                return hit.getLocation().distanceTo(start);
+            }
+        }
+        return Double.POSITIVE_INFINITY;
+    }
+
+    /**
+     * The top of what's solid near the height it flies along a line (see {@link PlaneAutopilot.Terrain}): each column
+     * by its heightmap, unless something's higher than {@code y + reach} there (an island over it), when it looks down
+     * from that height to the first solid block. Unloaded columns are skipped; NaN if none were loaded.
+     */
+    private double highestAhead(ServerLevel level, double x, double y, double z, double dx, double dz, double length, double reach) {
+        double top = Double.NaN;
+        net.minecraft.core.BlockPos.MutableBlockPos at = new net.minecraft.core.BlockPos.MutableBlockPos();
+        int from = Mth.floor(y + reach);
+        for (double d = TERRAIN_STEP; d <= length; d += TERRAIN_STEP) {
+            int cx = Mth.floor(x + dx * d);
+            int cz = Mth.floor(z + dz * d);
+            at.set(cx, from, cz);
+            if (!level.hasChunkAt(at)) {
+                continue;
+            }
+            int height = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, cx, cz) - 1;
+            if (height > from) {
+                height = level.getMinBuildHeight();
+                for (int yy = from; yy > from - TERRAIN_DEPTH && yy > level.getMinBuildHeight(); yy--) {
+                    at.setY(yy);
+                    if (!level.getBlockState(at).getCollisionShape(level, at).isEmpty()) {
+                        height = yy;
+                        break;
+                    }
+                }
+            }
+            top = Double.isNaN(top) ? height : Math.max(top, height);
+        }
+        return top;
+    }
+
+    /** The autopilot's look ahead samples every this many blocks, and looks this far down under an island. */
+    private static final double TERRAIN_STEP = 8.0;
+    private static final int TERRAIN_DEPTH = 256;
 
     /** Everything off. */
     void shutDown(String why) {
@@ -1141,8 +1427,10 @@ final class AiVehicle {
         controls.keySet().forEach(link -> {
             Circuits.Ramp ramp = level() == null ? null : circuits.ramp(link);
             if (ramp != null && level().isLoaded(link.pos())) {
-                // A stored level left up: the lowering one held until it's back at the bottom (in update).
+                // A stored level: the lowering one held until it's surely back at the bottom (in update), a whole run
+                // and more whatever its count says, since the count may have drifted.
                 output(link, 0.0);
+                ramp.lose();
                 if (ramp.up()) {
                     output(ramp.down, 1.0);
                     lowering.put(ramp.down, level().getGameTime() + LOWER_TICKS);
@@ -1195,6 +1483,12 @@ final class AiVehicle {
     private void stopStill() {
         if (still.running()) {
             still.cancel();
+            // Cut short (no power, unloaded, grabbed), what it had done so far isn't a whole picture (its speed and
+            // what takes the push away come last): nothing counts as learned, so it all starts over rather than
+            // flying half-learned.
+            for (Control control : list) {
+                control.learned = false;
+            }
         }
         pin.release();
     }
@@ -1397,11 +1691,15 @@ final class AiVehicle {
                 Map<BlockPos, Integer> shot = Circuits.signals(level, subLevel.getPlot().getBoundingBox());
                 if (lastSignals != null && !shot.equals(lastSignals)) {
                     lastChange = now;
+                    lastSignalChange = now;
                 }
                 lastSignals = shot;
             }
             if (now - lastChange >= CALIBRATE_STEADY && now - phaseSince >= CALIBRATE_STEADY) {
-                double ran = Math.max(0.0, lastChange - phaseSince);
+                // The run is timed by the redstone when it changed: the level stops when it does, while what it drives
+                // (a propeller spinning up) can go on changing the forces for seconds. Only with no redstone change
+                // at all are the forces the timing.
+                double ran = Math.max(0.0, (lastSignalChange > phaseSince ? lastSignalChange : lastChange) - phaseSince);
                 if (calibratePhase == 1) {
                     upRun = ran;
                 } else if (calibratePhase == 2) {
@@ -1417,6 +1715,7 @@ final class AiVehicle {
                 calibratePhase++;
                 phaseSince = now;
                 lastChange = now;
+                lastSignalChange = -1;
             }
             return false;
         }
@@ -1431,6 +1730,7 @@ final class AiVehicle {
     private int calibratePhase;
     private long phaseSince;
     private long lastChange;
+    private long lastSignalChange = -1;
     @Nullable
     private double[] changeForces;
     @Nullable
@@ -1485,6 +1785,18 @@ final class AiVehicle {
             if (link != null) {
                 notRunning.add(link);
             }
+        }
+        boolean anything = false;
+        for (Control c : list) {
+            for (double e : c.effect) {
+                anything |= Math.abs(e) > 1.0E-6;
+            }
+        }
+        if (!anything && !list.isEmpty()) {
+            // Not one control did anything: likely what drives them all isn't running (no fuel, no power).
+            nothingWorked = true;
+            com.reetro.lostinthesky.LostInTheSky.LOGGER.info("[Ship AI] learned held still, but none of its {} controls did anything: "
+                    + "are its engines running (fuel, power)?", list.size());
         }
         // Worked out, not flown: nothing needs testing in the air now.
         airLearned = true;
@@ -1921,20 +2233,14 @@ final class AiVehicle {
         int index = testing == null ? -1 : boxControls.indexOf(testing);
         String crash = blackBox.record(level().getGameTime(), step != null ? step : learner.passName() + " " + learner.done() + "/" + learner.total(),
                 index < 0 ? "-" : "c" + index, middle(subLevel), boxStartY, motion, velocity, pilot.forwardSpeed(motion),
-                overstressedNow, boxControls, learner.running() ? learner.blackBoxState(boxControls) : "-", forces,
+                overstressedNow, boxControls, learner.running() ? learner.blackBoxState(boxControls)
+                        : lastPlane != null && pilot.needsSpeed() && !motion.grounded() ? String.format(java.util.Locale.ROOT,
+                        "autopilot %s; bank %+.2f nose %+.2f turn %+.3f hold y %.0f; %s; %s", lastPlane.why(), lastPlane.bank(),
+                        lastPlane.noseUp(), lastPlane.turnRate(), lastPlane.height(), pilot.attitude.describe(), autopilot.routeNote() + "; assist " + assist.describe()) : "-", forces,
                 heightNow);
         if (crash != null) {
-            // Crashed while learning: stop there. Nothing more is tried (it may be broken, upside down or in a hole)
-            // until someone asks it to learn again; the black box says what happened.
-            crashed = crash;
-            crashAnnounced = false;
-            blackBox.note(level().getGameTime(), "CRASHED: learning stopped");
-            com.reetro.lostinthesky.LostInTheSky.LOGGER.info("[Ship AI] crashed, so everything stopped (Relearn to try again). Black box: {}",
-                    blackBox.file().toAbsolutePath());
-            stopBlackBox();
-            learner.cancel();
-            returning = false;
-            shutDown("crashed");
+            // A crash is noted (the black box has the line, and the log), and nothing is stopped for it.
+            com.reetro.lostinthesky.LostInTheSky.LOGGER.info("[Ship AI] black box: it crashed, see {}", blackBox.file().toAbsolutePath());
         }
     }
 
@@ -1959,17 +2265,78 @@ final class AiVehicle {
     /** Until when the black box keeps recording after learning (game time). */
     private long flightRecordUntil = -1;
     private static final int FLIGHT_RECORD = 90 * 20;
+    /**
+     * Needing its speed, the controls that take the push away while held are pressed in short goes only: two that undo
+     * each other (A and D) aren't both pressed, only what one does more than the other, and all of them together are
+     * held at most {@link #CUT_DUTY} of the time, each in proportion, so the way they're wanted to work survives.
+     */
+    private void limitCutters() {
+        List<Control> cutters = new ArrayList<>();
+        for (Control control : list) {
+            if (control.cuts > CUTS_PUSH && control.min >= 0.0) {
+                cutters.add(control);
+            }
+        }
+        for (int i = 0; i < cutters.size(); i++) {
+            for (int j = i + 1; j < cutters.size(); j++) {
+                Control a = cutters.get(i);
+                Control b = cutters.get(j);
+                if (Pilot.opposes(a, b)) {
+                    double both = Math.min(Math.max(0.0, a.value), Math.max(0.0, b.value));
+                    a.value -= both;
+                    b.value -= both;
+                }
+            }
+        }
+        double total = 0.0;
+        for (Control c : cutters) {
+            total += Math.max(0.0, c.value);
+        }
+        if (total > CUT_DUTY) {
+            for (Control c : cutters) {
+                c.value = Math.max(0.0, c.value) * CUT_DUTY / total;
+            }
+        }
+    }
+
+
+    /** Switched off, a push along over this (blocks/s²) means something's still running. */
+    private static final double STILL_PUSHED = 2.0;
+    /** Taking away more than this share of the push counts (see {@link Control#cuts}). */
+    private static final double CUTS_PUSH = 0.2;
+    /** Such a control is held at most this share of the time while it needs its speed. */
+    private static final double CUT_DUTY = 0.3;
+    /** A take-off starts a black box at most this often (ticks). */
+    private static final int TAKEOFF_BOX_GAP = 60 * 20;
+    private long lastTakeoffBox = -TAKEOFF_BOX_GAP;
 
     /** Every tick, not learning: the black box goes on through the first of driving it, then it's saved. */
     private void recordFlight() {
-        if (blackBox == null || learning() || returning || level() == null) {
+        // Anything still to learn (the wiring check and timing stored levels come before the held-still tests) is
+        // the learning's own box.
+        if (learning() || needsToLearn() || pin.pinned() || returning || level() == null) {
+            return;
+        }
+        if (blackBox == null && crashed == null && outputsOn && pilot.rolling() && level().getGameTime() - lastTakeoffBox >= TAKEOFF_BOX_GAP) {
+            // A take-off with what it learned before (loaded, not just learned): recorded too.
+            lastTakeoffBox = level().getGameTime();
+            startBlackBox();
+            if (blackBox != null) {
+                blackBox.note(level().getGameTime(), "take-off with what it knew; recording " + FLIGHT_RECORD / 20 + " s");
+            }
+            flightRecordUntil = level().getGameTime() + FLIGHT_RECORD;
+        }
+        if (blackBox == null) {
             return;
         }
         if (level().getGameTime() > flightRecordUntil) {
-            stopBlackBox();
+            if (flightRecordUntil >= 0) {
+                stopBlackBox(); // only a box it's been keeping on after learning or a take-off
+                flightRecordUntil = -1;
+            }
             return;
         }
-        recordBlackBox(pilot.rolling() ? "take-off roll" : motion.grounded() ? "driving, on the ground" : "flying");
+        recordBlackBox(!motion.grounded() ? "flying" : pilot.rolling() ? "take-off roll" : "driving, on the ground");
     }
 
     private void stopBlackBox() {
@@ -2075,12 +2442,19 @@ final class AiVehicle {
     /** What each throttle-like control found about its range, from the save, until it's next driven. */
     private final Map<Link, CompoundTag> rampSaved = new java.util.HashMap<>();
 
+    /** Learning ended with no control doing anything at all, for the chat. */
+    private boolean nothingWorked;
+
     /** Controls whose push came and went while held, for the chat. */
     private final List<Link> notRunning = new ArrayList<>();
 
     /** What's being tested now, for the chat, once each time it changes; null if nothing new. */
     @Nullable
     Component takeAnnouncement() {
+        if (nothingWorked) {
+            nothingWorked = false;
+            return Component.translatable("message.lost_in_the_sky.ai.nothing_worked");
+        }
         if (!notRunning.isEmpty()) {
             return Component.translatable("message.lost_in_the_sky.ai.not_running", controlName(notRunning.remove(0)));
         }
@@ -2292,7 +2666,9 @@ final class AiVehicle {
                 entry.putDouble("slows", control.slows);
                 entry.putBoolean("integrates", control.integrates);
                 entry.putBoolean("inverted", control.inverted);
+                entry.putBoolean("aero", control.aero);
                 entry.putDouble("best", control.best);
+                entry.putDouble("cuts", control.cuts);
                 entry.putDouble("position", control.position);
                 entry.putDouble("position_range", control.range);
                 entry.putDouble("actual", control.actual);
@@ -2351,7 +2727,9 @@ final class AiVehicle {
                 control.slows = entry.getDouble("slows");
                 control.integrates = entry.getBoolean("integrates");
                 control.inverted = entry.getBoolean("inverted");
+                control.aero = entry.getBoolean("aero");
                 control.best = entry.contains("best") ? Math.clamp(entry.getDouble("best"), 0.05, 1.0) : 1.0;
+                control.cuts = Math.clamp(entry.getDouble("cuts"), 0.0, 1.0);
                 if (!entry.contains("inverted")) {
                     control.learned = false; // learned before it could tell a control that works the other way round
                 }

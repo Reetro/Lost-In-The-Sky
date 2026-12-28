@@ -31,6 +31,9 @@ final class AiBehaviors {
 
     private static void shutDown(AiBrain brain) {
         brain.stopGraph();
+        if (brain.vehicle.isOnShip()) {
+            brain.vehicle.sense(); // still read while off: it checks it isn't still being pushed along
+        }
         if (brain.vehicle.isOnShip() && brain.isOn()) {
             brain.explain("no_power");
         }

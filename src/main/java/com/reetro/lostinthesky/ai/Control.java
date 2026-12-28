@@ -26,11 +26,19 @@ final class Control {
      * {@link #effect} is what sending it off does.
      */
     boolean inverted;
+    /** Works in the air (a surface, learned from what the air does to it): its effect grows with the speed squared. */
+    boolean aero;
     /**
      * For a control that sets a stored level (a throttle on two keys): the share of its range that's as far as it's
      * worth going (past it the push fell off), so the AI's 1 is that. Learned held still.
      */
     double best = 1.0;
+    /**
+     * How much of what pushes the vehicle along it takes away while it's held, 0 to 1 (a key that turns a surface by
+     * sending the engine's drive to it, so the propeller loses it meanwhile). Found by the check at the end of
+     * learning; such a control is only ever pressed in short goes when the vehicle needs its speed.
+     */
+    double cuts;
     /** It sets a stored level: tried by stepping it up (set by the vehicle before learning, not saved). */
     boolean stored;
     boolean learned;
@@ -106,7 +114,9 @@ final class Control {
         slows = 0.0;
         integrates = false;
         inverted = false;
+        aero = false;
         best = 1.0;
+        cuts = 0.0;
         position = 0.0;
         range = 1.0;
         partner = null;
@@ -128,7 +138,15 @@ final class Control {
 
     /** What it does at the speed the vehicle is going. */
     double effect(int axis, double forwardSpeed) {
-        return learnedSpeed == 0.0 ? effect[axis]
-                : effect[axis] * Math.clamp(forwardSpeed / learnedSpeed, -1.5, 1.5);
+        if (learnedSpeed == 0.0) {
+            return effect[axis];
+        }
+        double ratio = forwardSpeed / learnedSpeed;
+        // A surface in the air works with the square of the speed; anything else on the move (a steered wheel) with it.
+        return aero ? effect[axis] * Math.clamp(ratio * Math.abs(ratio), -AERO_MAX, AERO_MAX)
+                : effect[axis] * Math.clamp(ratio, -1.5, 1.5);
     }
+
+    /** A surface's effect is scaled up to this many times what it was learned as. */
+    private static final double AERO_MAX = 4.0;
 }

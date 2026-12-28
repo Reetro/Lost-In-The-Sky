@@ -214,6 +214,7 @@ public class AiControllerBlockEntity extends KineticBlockEntity implements Block
     public void sable$physicsTick(ServerSubLevel subLevel, RigidBodyHandle handle, double dt) {
         if (handle != null && handle.isValid()) {
             vehicle.setVelocity(handle);
+            vehicle.physicsTick(handle, dt);
         }
     }
 

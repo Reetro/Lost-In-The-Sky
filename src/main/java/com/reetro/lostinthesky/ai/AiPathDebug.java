@@ -88,6 +88,24 @@ public final class AiPathDebug {
         }
     }
 
+    /** A plane's route through the air (from where it is), drawn the same way. */
+    static void sendRoute(ServerLevel level, BlockPos controller, Vector3d at, List<Vector3d> route, double radius) {
+        if (VIEWERS.isEmpty() || level.getGameTime() % INTERVAL != 0 || route.isEmpty()) {
+            return;
+        }
+        List<Vec3> points = new ArrayList<>();
+        points.add(new Vec3(at.x, at.y, at.z));
+        for (Vector3d point : route) {
+            points.add(new Vec3(point.x, point.y, point.z));
+        }
+        AiPathPayload payload = new AiPathPayload(controller, points, List.of(), (float) radius, (float) radius);
+        for (ServerPlayer player : level.players()) {
+            if (VIEWERS.contains(player.getUUID())) {
+                PacketDistributor.sendToPlayer(player, payload);
+            }
+        }
+    }
+
     /** Tells whoever is watching why there's no route to see. */
     static void explain(ServerLevel level, String reason, Object... values) {
         if (VIEWERS.isEmpty() || level.getGameTime() % 20 != 0) {

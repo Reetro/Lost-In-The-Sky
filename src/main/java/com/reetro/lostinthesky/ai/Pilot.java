@@ -84,6 +84,41 @@ final class Pilot {
     private boolean canReverse;
     private double maxForward;
     private double turnSide;
+    /**
+     * Flying on its lift, by an autopilot's say (see {@link PlaneAutopilot}): the surfaces tip it to the bank and nose
+     * wanted, and turn it at the rate wanted, as learned; everything that pushes it along is set to the throttle wanted
+     * (never under {@link #FLYING_FLOOR}). Nothing pushes it backward.
+     */
+    void fly(Motion motion, List<Control> controls, PlaneAutopilot.Command command) {
+        parked = false;
+        noReverse = true;
+        loitering = command.circling();
+        // The surfaces are the attitude controller's: roll, pitch and yaw, each to what the autopilot asked.
+        attitude.build(controls, this);
+        if (motion.upright < UPSET) {
+            // Upset (rolled far over, or on its back): wings level and the nose a little up first, whatever was asked.
+            attitude.update(motion, this, 0.0, 0.05, 0.0, forwardSpeed(motion), lastDt);
+        } else {
+            attitude.update(motion, this, command.bank(), command.noseUp(), -command.turnRate(), forwardSpeed(motion), lastDt);
+        }
+        for (Control c : controls) {
+            if (drives(c) && along(c) > 0.0) {
+                // Full in the air: speed and height are the nose's to trade. Moving what drives it (a stored level
+                // counted by time, near where its engine stops) is what put engines out.
+                c.value = 1.0;
+            } else if (drives(c) && along(c) < 0.0) {
+                c.value = 0.0; // never backward in the air
+            } else if (!attitude.uses(c)) {
+                c.value = 0.0;
+            }
+        }
+        wantedClimb = command.height();
+    }
+
+    /** Flying on its lift: holds the bank and nose the autopilot asks for. */
+    final PlaneControl attitude = new PlaneControl();
+    private double lastDt = 0.05;
+
     /** How fast it last wanted to climb (blocks/s). */
     private double wantedClimb;
     private boolean parked;
@@ -200,6 +235,14 @@ final class Pilot {
     private static final double HOVER_SHARE = 0.9;
     /** Rolling on the ground needing speed to fly: past this share of its minimum speed, the nose comes up. */
     private static final double ROTATE = 1.05;
+    /** On the take-off roll, past this times its slowest flying speed, the nose is held up this far (rad). */
+    private static final double ROTATE_AT = 1.1;
+    private static final double ROTATE_NOSE = 0.25;
+    /** Rolled further than this (its up's height), the wings are levelled before anything else. */
+    private static final double UPSET = 0.65;
+    /** Following an autopilot: tilt error to tilt rate wanted (1/s), and the fastest tilt rate asked. */
+    private static final double FLY_TILT_GAIN = 1.2;
+    private static final double FLY_TILT_RATE = 0.45;
     /** Flying on its lift, it never aims lower than this far over the ground (blocks). */
     private static final double CRUISE_CLEARANCE = 30.0;
     /** Flying on its lift, an engine never goes below this. */
@@ -326,7 +369,9 @@ final class Pilot {
         canFly = up > 0.3 || minSpeed > 0.0;
         double still = 0.0;
         for (Control c : controls) {
-            if (c.learnedSpeed == 0.0) {
+            // Only what pushes mainly up holds it up: a propeller pointing forward, its line tilted a little up
+            // (a plane sitting nose up on its wheels), pushes up too, but not once it's level.
+            if (c.learnedSpeed == 0.0 && Math.abs(c.effect[Motion.UP]) >= Math.hypot(c.effect[0], c.effect[2])) {
                 still += Math.abs(c.effect[Motion.UP]);
             }
         }
@@ -410,6 +455,7 @@ final class Pilot {
 
     /** Call every tick, even when not driving, so it knows how the motion is changing. */
     void observe(Motion motion, List<Control> controls, double dt) {
+        lastDt = dt;
         double blend = Math.min(1.0, dt / SMOOTH);
         if (settled.length != controls.size()) {
             settled = new double[controls.size()];
@@ -620,15 +666,58 @@ final class Pilot {
             // A take-off run is full ahead: easing up to it wastes the runway. What only works on the move is left
             // alone until it's fast enough to fly: slow, a surface does next to nothing, so levelling with it puts
             // it hard over, and on the ground that's only drag.
-            boolean rotating = Math.abs(forwardSpeed(motion)) >= minSpeed() * ROTATE;
+            boolean rotating = Math.abs(forwardSpeed(motion)) >= minSpeed() * ROTATE_AT;
+            if (rotating) {
+                // Fast enough: the attitude controller holds the nose up and the wings level until it's off.
+                attitude.build(controls, this);
+                attitude.update(motion, this, 0.0, ROTATE_NOSE, 0.0, forwardSpeed(motion), lastDt);
+            } else {
+                attitude.reset();
+            }
             for (Control c : controls) {
                 if (drives(c) && along(c) > 0.0) {
                     c.value = 1.0;
                 } else if (c.learnedSpeed != 0.0 && !rotating) {
                     c.value = 0.0;
+                } else if (rotating && !drives(c) && !attitude.uses(c)) {
+                    c.value = 0.0;
                 }
             }
         }
+    }
+
+    /**
+     * Two controls whose effects (beyond pushing along) point mostly opposite ways (nose up and nose down, roll one way
+     * and the other) are never both on: only what one is on more than the other is left.
+     */
+    static void netOpposites(List<Control> controls) {
+        for (int i = 0; i < controls.size(); i++) {
+            for (int j = i + 1; j < controls.size(); j++) {
+                Control a = controls.get(i);
+                Control b = controls.get(j);
+                if (a.min >= 0.0 && b.min >= 0.0 && opposes(a, b)) {
+                    double both = Math.min(Math.max(0.0, a.value), Math.max(0.0, b.value));
+                    a.value -= both;
+                    b.value -= both;
+                }
+            }
+        }
+    }
+
+    /** What two controls do, beyond pushing along, points mostly opposite ways. */
+    static boolean opposes(Control a, Control b) {
+        double dot = 0.0;
+        double aa = 0.0;
+        double bb = 0.0;
+        for (int axis = Motion.UP; axis < Motion.AXES; axis++) {
+            if (axis == 2) {
+                continue;
+            }
+            dot += a.effect[axis] * b.effect[axis];
+            aa += a.effect[axis] * a.effect[axis];
+            bb += b.effect[axis] * b.effect[axis];
+        }
+        return aa > 0.0 && bb > 0.0 && dot < -0.6 * Math.sqrt(aa * bb);
     }
 
     /** How fast it last wanted to climb (blocks/s). */

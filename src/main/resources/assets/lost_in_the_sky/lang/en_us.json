@@ -72,6 +72,7 @@
   "message.lost_in_the_sky.ai.learned": "Ship AI: done testing its controls",
   "message.lost_in_the_sky.ai.testing": "Ship AI: testing %s (%s)",
   "message.lost_in_the_sky.ai.crashed": "Ship AI: crashed while testing, so learning stopped. Press Relearn to try again (the black box in lost_in_the_sky/blackbox says what happened)",
+  "message.lost_in_the_sky.ai.nothing_worked": "Ship AI: none of its controls did anything while it learned. Its engines may be out of fuel or its power off: check them, then press Relearn",
   "message.lost_in_the_sky.ai.not_running": "Ship AI: %s only pushed for a moment and then stopped while held. Whatever drives it may not be running: check its engines have fuel and its power is on, then press Relearn",
   "message.lost_in_the_sky.ai.short_runway": "Ship AI: no take-off run, only %s blocks of runway ahead with open air past it (the best way from here has %s, it needs 40) and it can't turn on the ground. Face it down a clear runway with nothing to climb into at the end and press Relearn",
   "message.lost_in_the_sky.ai.returning": "Ship AI: flying back to where testing started",

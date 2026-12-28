@@ -181,7 +181,11 @@ public final class AiBrain implements AiContext {
         lastDrive = String.format(java.util.Locale.ROOT, ", driving to %.0f %.0f %.0f (%.0f blocks away, range %.0f)%s%s",
                 goal.x(), goal.y(), goal.z(), from.distance(goal.x(), goal.y(), goal.z()), range, there ? ", there" : "",
                 vehicle.noWay() ? ", no way found" : "");
-        AiPathDebug.send(level(), pos(), vehicle.navigator(), new Vector3d(target));
+        if (vehicle.planeFlyingNow()) {
+            AiPathDebug.sendRoute(level(), pos(), from, vehicle.planeRoute(), vehicle.size());
+        } else {
+            AiPathDebug.send(level(), pos(), vehicle.navigator(), new Vector3d(target));
+        }
         return there;
     }
 

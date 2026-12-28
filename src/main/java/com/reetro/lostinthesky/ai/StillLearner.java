@@ -97,6 +97,14 @@ final class StillLearner {
     private static final double STEP_MAX = 6.0;
     /** A step pushing under this share of the best so far: past the best. */
     private static final double FELL_OFF = 0.6;
+    /** A step pushing under this share of the best: it died there, a cliff rather than a slope. */
+    private static final double CLIFF = 0.2;
+    /** Where a level stops working is found to within this share of its range, and its full kept this far under it. */
+    private static final double REFINE = 0.03;
+    private static final double CLIFF_MARGIN = 0.05;
+    private boolean refining;
+    private double cliffLow;
+    private double cliffHigh;
     private double sweepValue;
     private double stepStart;
     private double bestSize;
@@ -120,6 +128,10 @@ final class StillLearner {
     private final double[] base = new double[N];
     private int baseCount;
     private double[] airBase;
+    /** What the air did with the control on, to see if it's still there let go. */
+    private double[] heldAir;
+    /** Still this share there let go, it stays where it's left. */
+    private static final double STAYS = 0.5;
     private final double[] window = new double[N];
     private int windowCount;
     private double windowTime;
@@ -354,6 +366,7 @@ final class StillLearner {
                     held = null;
                     lag = 0.0;
                     sweepValue = SWEEP_STEP;
+                    refining = false;
                     stepStart = 0.0;
                     bestSize = 0.0;
                     bestValue = 1.0;
@@ -397,10 +410,46 @@ final class StillLearner {
                 }
                 if (time >= BACK_MIN && (!shaft || time >= onTime) && back || time >= BACK_MAX) {
                     c.value = 0.0;
+                    if (!shaft && c.aero && heldAir != null) {
+                        staysWhereLeft(c, air);
+                    }
                     advance();
                 }
             }
         }
+    }
+
+    /**
+     * A key's surface that hasn't gone back once the key is let go (a swivel the key drives, which stays where it's
+     * left): its setting is how long it's been held, so it's learned per second held, like a shaft's swivel.
+     */
+    private void staysWhereLeft(Control c, Air air) {
+        double[] now = air.at(reference, 0.0);
+        if (now == null || airBase == null) {
+            return;
+        }
+        double dot = 0.0;
+        double size = 0.0;
+        for (int a = Motion.UP; a < Motion.AXES; a++) {
+            if (a == 2) {
+                continue;
+            }
+            double left = now[a] - airBase[a];
+            dot += left * heldAir[a];
+            size += heldAir[a] * heldAir[a];
+        }
+        if (size <= 0.0 || dot < STAYS * size) {
+            return;
+        }
+        double heldFor = Math.max(0.1, onTime);
+        for (int a = 0; a < Motion.AXES; a++) {
+            c.effect[a] /= heldFor;
+        }
+        c.integrates = true;
+        c.range = 4.0 * heldFor;
+        c.position = heldFor; // where it was left
+        log.add(String.format(Locale.ROOT, "control %d: what it moves stays where it's left (%.0f%% still there let go), "
+                + "so it's learned per second held", all.indexOf(c) + 1, 100.0 * dot / size));
     }
 
     /**
@@ -433,8 +482,41 @@ final class StillLearner {
             bestChange = change.clone();
         }
         boolean fell = bestSize > 3.0 * PUSH_NOISE && push < FELL_OFF * bestSize;
-        if (fell || sweepValue >= 1.0 - 1.0E-9) {
+        if (refining) {
+            // Narrowing down where it stops: halfway between the highest that worked and the lowest that didn't.
+            if (fell) {
+                cliffHigh = sweepValue;
+            } else {
+                cliffLow = sweepValue;
+            }
+            if (cliffHigh - cliffLow > REFINE) {
+                sweepValue = 0.5 * (cliffLow + cliffHigh);
+                stepStart = time;
+                history.clear();
+                historyTime.clear();
+                return;
+            }
+        } else if (fell && push < CLIFF * bestSize && sweepValue - bestValue > REFINE) {
+            // The step past the best all but died (an engine stopped): somewhere between them is a cliff. Found
+            // more closely before anything is decided.
+            refining = true;
+            cliffLow = bestValue;
+            cliffHigh = sweepValue;
+            sweepValue = 0.5 * (cliffLow + cliffHigh);
+            stepStart = time;
+            history.clear();
+            historyTime.clear();
+            return;
+        }
+        if (fell || refining || sweepValue >= 1.0 - 1.0E-9) {
             c.best = bestSize > 3.0 * PUSH_NOISE ? bestValue : 1.0;
+            if (refining) {
+                // Never at the cliff: a level held by timing can overshoot, so its full is kept a margin below the
+                // highest that still worked.
+                c.best = Math.max(SWEEP_STEP, cliffLow - CLIFF_MARGIN);
+                steps.append(String.format(Locale.ROOT, "; it stops between %.0f%% and %.0f%%", cliffLow * 100.0, cliffHigh * 100.0));
+                refining = false;
+            }
             onTime = time;
             slowest = Math.max(slowest, lag);
             log.add(String.format(Locale.ROOT, "control %d stepped up:%s; best at %.0f%%%s", all.indexOf(c) + 1, steps,
@@ -504,6 +586,15 @@ final class StillLearner {
             }
             if (pushers.size() > 1) {
                 checkSets.add(List.copyOf(pushers));
+            }
+            // Each pusher with each other on/off control held: what was tried from rest may take the push away (a
+            // key sending the engine's drive to a surface), which no test alone could show.
+            for (Control p : pushers) {
+                for (Control x : all) {
+                    if (x != p && !pushers.contains(x) && x.min >= 0.0 && !x.stored) {
+                        checkSets.add(List.of(p, x));
+                    }
+                }
             }
             if (!checkSets.isEmpty()) {
                 // Last, a check: each pusher alone and all together, against what was learned.
@@ -663,6 +754,25 @@ final class StillLearner {
         double off = Math.sqrt(sq(measured[0] - predicted[0]) + sq(measured[1] - predicted[1]) + sq(measured[2] - predicted[2]));
         double size = Math.sqrt(sq(predicted[0]) + sq(predicted[1]) + sq(predicted[2]));
         boolean ok = off <= Math.max(2.0 * PUSH_NOISE, CHECK_SHARE * size);
+        if (set.size() == 2 && !isPusher(set.get(1))) {
+            // A pusher with another control held: how much of its push is left.
+            Control p = set.get(0);
+            Control x = set.get(1);
+            double alone = sq(p.effect[0]) + sq(p.effect[1]) + sq(p.effect[2]);
+            double left = alone <= 0.0 ? 1.0
+                    : (measured[0] * p.effect[0] + measured[1] * p.effect[1] + measured[2] * p.effect[2]) / alone;
+            if (left < 1.0 - CUT_FOUND) {
+                x.cuts = Math.max(x.cuts, Math.clamp(1.0 - left, 0.0, 1.0));
+                log.add(String.format(Locale.ROOT, "check: control %d held takes %.0f%% of control %d's push away (it pushes %+.2f with it, %+.2f alone): "
+                                + "it's only pressed in short goes when the push is needed",
+                        all.indexOf(x) + 1, x.cuts * 100.0, all.indexOf(p) + 1,
+                        Math.sqrt(sq(measured[0]) + sq(measured[2])), Math.sqrt(sq(p.effect[0]) + sq(p.effect[2]))));
+            } else {
+                log.add(String.format(Locale.ROOT, "check: control %d with control %d held: push as alone (%.0f%%)",
+                        all.indexOf(p) + 1, all.indexOf(x) + 1, left * 100.0));
+            }
+            return;
+        }
         String what = set.size() == 1 ? "control " + (all.indexOf(set.get(0)) + 1) : "all " + set.size() + " pushers together";
         String numbers = String.format(Locale.ROOT, "pushes (%+.2f, up %+.2f, %+.2f), learned (%+.2f, up %+.2f, %+.2f)",
                 measured[0], measured[1], measured[2], predicted[0], predicted[1], predicted[2]);
@@ -679,6 +789,13 @@ final class StillLearner {
             log.add("check: " + what + " " + numbers + ": they don't simply add up (shared power or overstress)");
         }
     }
+
+    private boolean isPusher(Control c) {
+        return c.learnedSpeed == 0.0 && !c.integrates && Math.sqrt(sq(c.effect[0]) + sq(c.effect[1]) + sq(c.effect[2])) > PUSH_NOISE;
+    }
+
+    /** A pusher losing more than this share of its push with another control held: that control cuts it. */
+    private static final double CUT_FOUND = 0.4;
 
     private static double sq(double v) {
         return v * v;
@@ -902,6 +1019,7 @@ final class StillLearner {
             }
         }
         boolean surface = Math.abs(aero[Motion.UP]) > PUSH_NOISE || shows(aero, 0, false);
+        heldAir = surface ? aero.clone() : null;
         boolean pushes = !combo && (Math.abs(still[0]) > PUSH_NOISE || Math.abs(still[1]) > PUSH_NOISE || Math.abs(still[2]) > PUSH_NOISE);
         if (pushes && source.equals("pin") && surface) {
             pushes = false; // the air says plainly what it is; the pin's small reading is it settling
@@ -935,6 +1053,7 @@ final class StillLearner {
             // Only the air shows it: a surface, there on the move, at the speed it was measured for. Pushes along and
             // sideways come from being tipped, not from it.
             setMoving(c, aero, per, reference, shaft);
+            c.aero = true;
             unexplained.remove(c);
             what = "a surface (on the move)";
         } else if (steers) {
