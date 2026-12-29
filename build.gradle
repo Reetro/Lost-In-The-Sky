@@ -89,8 +89,18 @@ neoForge {
 configurations {
     runtimeClasspath.extendsFrom localRuntime
     sableJar { transitive = false }
+    sodiumJar { transitive = false }
     aeronauticsJar { transitive = false }
 }
+
+// Sodium's jar is a loader for the real mod, which it carries inside and loads itself: it only works from a mods
+// folder, as in the modpack, not on the dev classpath. So before the dev game starts it's copied into run/mods.
+var sodiumIntoRunMods = tasks.register("sodiumIntoRunMods", Copy) {
+    from(configurations.sodiumJar)
+    into layout.projectDirectory.dir("run/mods")
+    rename { "sodium-neoforge-mc1.21.1.jar" }
+}
+tasks.matching { it.name == "runClient" }.configureEach { dependsOn(sodiumIntoRunMods) }
 
 // Sable's math/API types (Pose3d etc.) live in a jar nested inside Sable (sable-companion).
 // FML loads it at runtime; for compiling we pull it out of the Sable jar.
@@ -138,6 +148,15 @@ dependencies {
     runtimeOnly("curse.maven:tectonic-686836:${tectonic_file_id}") { transitive = false }
     runtimeOnly("curse.maven:terralith-513688:${terralith_file_id}") { transitive = false }
     runtimeOnly("curse.maven:lithostitched-936015:${lithostitched_file_id}") { transitive = false }
+
+    // Distant Horizons (optional): its own lighting of far terrain is fixed so islands cast no shadow there either
+    // (mixin config lost_in_the_sky.distanthorizons.mixins.json, applied only when it's loaded). Turbo for Distant
+    // Horizons (optional, a faster generator for it) only for testing.
+    compileOnly("maven.modrinth:distanthorizons:${distanthorizons_version}") { transitive = false }
+    runtimeOnly("maven.modrinth:distanthorizons:${distanthorizons_version}") { transitive = false }
+    runtimeOnly("maven.modrinth:turbo-for-distant-horizons:${dhturbo_version}") { transitive = false }
+    // Sodium (not a dependency): only in the dev game, as in the modpack.
+    sodiumJar("curse.maven:sodium-394468:${sodium_file_id}")
 }
 
 var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {

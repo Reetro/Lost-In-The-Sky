@@ -51,8 +51,11 @@ public class LostInTheSky {
         FEATURES.register(modEventBus);
         STRUCTURE_TYPES.register(modEventBus);
         modEventBus.addListener(SkyRegistries::onNewRegistry);
+        modEventBus.addListener((net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent event) ->
+                event.enqueueWork(com.reetro.lostinthesky.compat.DistantHorizonsIslands::checkHooks));
         NeoForge.EVENT_BUS.addListener(LostInTheSky::onServerStopped);
         IslandShadows.register(modEventBus);
+        com.reetro.lostinthesky.world.SkyClouds.register(modEventBus);
         AiBlocks.register(modEventBus);
     }
 

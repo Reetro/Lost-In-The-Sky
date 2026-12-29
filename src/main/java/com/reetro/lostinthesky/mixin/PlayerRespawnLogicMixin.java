@@ -51,7 +51,40 @@ public abstract class PlayerRespawnLogicMixin {
         // Feet at y, head at y + 1: both must be below the island.
         if (bottom != null && pos.getY() + 1 >= bottom) {
             cir.setReturnValue(null);
+            return;
         }
+        // Nothing of an island's rock over this column, but what grows or stands on islands reaches past their
+        // edges (trees, buildings): high up, nothing as high as an island near it.
+        if (pos.getY() > level.getSeaLevel() + lostinthesky$HIGH) {
+            Integer near = lostinthesky$islandBottomNear(level, x, z);
+            if (near != null && pos.getY() + 1 >= near) {
+                cir.setReturnValue(null);
+            }
+        }
+    }
+
+    /** Above sea level by this much, a spawn is checked against islands near it too. */
+    private static final int lostinthesky$HIGH = 64;
+    /** How far sideways (blocks) things on an island may reach past its rock, and how finely that's looked at. */
+    private static final int lostinthesky$REACH = 24;
+    private static final int lostinthesky$STEP = 6;
+
+    /** The lowest island underside within {@link #lostinthesky$REACH} blocks of a column, or null if none. */
+    @Nullable
+    private static Integer lostinthesky$islandBottomNear(Level level, int x, int z) {
+        Integer lowest = null;
+        for (int dx = -lostinthesky$REACH; dx <= lostinthesky$REACH; dx += lostinthesky$STEP) {
+            for (int dz = -lostinthesky$REACH; dz <= lostinthesky$REACH; dz += lostinthesky$STEP) {
+                if (dx * dx + dz * dz > lostinthesky$REACH * lostinthesky$REACH) {
+                    continue;
+                }
+                Integer bottom = lostinthesky$islandBottom(level, x + dx, z + dz);
+                if (bottom != null && (lowest == null || bottom < lowest)) {
+                    lowest = bottom;
+                }
+            }
+        }
+        return lowest;
     }
 
     @Nullable

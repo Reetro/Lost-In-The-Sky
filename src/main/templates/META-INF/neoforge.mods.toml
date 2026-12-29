@@ -16,6 +16,10 @@ Works on top of any overworld generator (vanilla, Tectonic, biome mods).
 [[mixins]]
 config="${mod_id}.mixins.json"
 
+# Only applied with Distant Horizons installed (see DistantHorizonsMixinPlugin).
+[[mixins]]
+config="${mod_id}.distanthorizons.mixins.json"
+
 [[dependencies.${mod_id}]]
     modId="neoforge"
     type="required"
@@ -63,6 +67,23 @@ config="${mod_id}.mixins.json"
     reason="Lost in the Sky is built around armed airships and needs Create Big Cannons."
     versionRange="[5.11.7,)"
     ordering="AFTER"
+    side="BOTH"
+
+# Optional: with Distant Horizons installed, islands cast no shadow on its far terrain either.
+[[dependencies.${mod_id}]]
+    modId="distanthorizons"
+    type="optional"
+    versionRange="[3.5.0,)"
+    ordering="NONE"
+    side="BOTH"
+
+# Optional: Turbo for Distant Horizons draws Distant Horizons' far terrain from the world's noise; what it makes is lit
+# by Distant Horizons, so the same fix covers it.
+[[dependencies.${mod_id}]]
+    modId="dhturbo"
+    type="optional"
+    versionRange="*"
+    ordering="NONE"
     side="BOTH"
 
 # Optional: with Terralith installed, cave islands also get Terralith's cave biomes

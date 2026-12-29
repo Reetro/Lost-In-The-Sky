@@ -1,7 +1,7 @@
 {
   "anchor": "surface",
   "offset": 200,
-  "max_y": 420,
+  "max_y": 380,
   "y_jitter": 12,
   "cell_size": 292,
   "chance": 0.4,
@@ -10,5 +10,11 @@
   "top_height": 8,
   "depth": 50,
   "cave_chance": 0.8,
-  "mirror_ground_biome": true
+  "mirror_ground_biome": true,
+  "cloud": {
+    "base": 400,
+    "thickness": 100,
+    "color": "#EEF2F6",
+    "far_color": "#F2F0EF"
+  }
 }

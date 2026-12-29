@@ -99,6 +99,53 @@ public final class IslandShadows {
      *                 (the client, which gets the server's undersides anyway) only pieces in such a biome count.
      * @return the undersides, or null if none
      */
+    /**
+     * A block was set in a chunk whose light was already set up. On the server, in the overworld, near a
+     * {@link #FLOATING_ISLAND_BIOMES} biome: a solid block at {@link #FLOATING_MIN_Y} or higher with at least
+     * {@link #FLOATING_MIN_GAP} air under it is (for now) the underside of floating land over its column.
+     *
+     * @param x,z chunk-local or world (only the low 4 bits are used)
+     * @return the undersides with it, or null if nothing changed
+     */
+    @Nullable
+    public static int[] floatingBlockAdded(ChunkAccess chunk, @Nullable int[] bottoms, int x, int y, int z) {
+        if (y < FLOATING_MIN_Y || chunk.getHeight() < SkyWorld.MIN_SKY_WORLD_HEIGHT) {
+            return null;
+        }
+        int index = (x & 15) + (z & 15) * 16;
+        if (bottoms != null && bottoms[index] <= y) {
+            return null;
+        }
+        if (chunk instanceof LevelChunk levelChunk
+                && (levelChunk.getLevel().isClientSide() || levelChunk.getLevel().dimension() != net.minecraft.world.level.Level.OVERWORLD)) {
+            return null;
+        }
+        int worldX = chunk.getPos().getMinBlockX() + (x & 15);
+        int worldZ = chunk.getPos().getMinBlockZ() + (z & 15);
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(worldX, y, worldZ);
+        if (chunk.getBlockState(pos).isAir()) {
+            return null;
+        }
+        for (int below = 1; below <= FLOATING_MIN_GAP; below++) {
+            if (!chunk.getBlockState(pos.setY(y - below)).isAir()) {
+                return null;
+            }
+        }
+        SkyWorld sky = SkyWorld.get();
+        if (sky == null || !sky.floatingIslandBiomeNear(chunk.getPos().getMiddleBlockX(), chunk.getPos().getMiddleBlockZ())) {
+            return null;
+        }
+        int[] out = bottoms == null ? newBottoms() : bottoms.clone();
+        out[index] = y;
+        return out;
+    }
+
+    private static int[] newBottoms() {
+        int[] bottoms = new int[256];
+        java.util.Arrays.fill(bottoms, NO_ISLAND);
+        return bottoms;
+    }
+
     @Nullable
     static int[] floatingBottoms(ChunkAccess chunk, boolean anyBiome) {
         LevelChunkSection[] sections = chunk.getSections();

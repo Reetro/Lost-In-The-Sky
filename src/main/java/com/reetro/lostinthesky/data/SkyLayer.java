@@ -25,10 +25,11 @@ import net.minecraft.util.StringRepresentable;
  *                   rivers excepted): that biome is painted on it, its top blocks are copied from
  *                   the ground directly below each column, and the biome's own vegetation grows on
  *                   it. The layer's sky biomes are still used over water and as fallback blocks.
+ * @param cloud      optional cloud layer over this one ({@link Cloud})
  */
 public record SkyLayer(Anchor anchor, int offset, int maxY, int yJitter, int cellSize, float chance,
                        int minRadius, int maxRadius, int topHeight, int depth, float caveChance,
-                       boolean mirrorGroundBiome) {
+                       boolean mirrorGroundBiome, java.util.Optional<Cloud> cloud) {
 
     public static final Codec<SkyLayer> CODEC = RecordCodecBuilder.create(i -> i.group(
             Anchor.CODEC.optionalFieldOf("anchor", Anchor.SEA_LEVEL).forGetter(SkyLayer::anchor),
@@ -42,8 +43,44 @@ public record SkyLayer(Anchor anchor, int offset, int maxY, int yJitter, int cel
             Codec.intRange(1, 128).optionalFieldOf("top_height", 8).forGetter(SkyLayer::topHeight),
             Codec.intRange(4, 256).optionalFieldOf("depth", 40).forGetter(SkyLayer::depth),
             Codec.floatRange(0f, 1f).optionalFieldOf("cave_chance", 0.4f).forGetter(SkyLayer::caveChance),
-            Codec.BOOL.optionalFieldOf("mirror_ground_biome", false).forGetter(SkyLayer::mirrorGroundBiome)
+            Codec.BOOL.optionalFieldOf("mirror_ground_biome", false).forGetter(SkyLayer::mirrorGroundBiome),
+            Cloud.CODEC.optionalFieldOf("cloud").forGetter(SkyLayer::cloud)
     ).apply(i, SkyLayer::new));
+
+    /**
+     * A layer of cloud over the layer (a sea of clouds): from below an overcast ceiling hiding what's above it, from
+     * above a white floor, thick fog inside.
+     *
+     * @param base      world Y of its underside
+     * @param thickness blocks up to its top
+     * @param color     its colour, "#RRGGBB"
+     */
+    public record Cloud(int base, int thickness, int color, java.util.Optional<Integer> farColorSet) {
+        public static final Codec<Cloud> CODEC = RecordCodecBuilder.create(i -> i.group(
+                Codec.INT.fieldOf("base").forGetter(Cloud::base),
+                Codec.intRange(4, 512).optionalFieldOf("thickness", 60).forGetter(Cloud::thickness),
+                Codec.STRING.xmap(Cloud::parseColor, Cloud::formatColor).optionalFieldOf("color", 0xEEF2F5).forGetter(Cloud::color),
+                Codec.STRING.xmap(Cloud::parseColor, Cloud::formatColor).optionalFieldOf("far_color").forGetter(Cloud::farColorSet)
+        ).apply(i, Cloud::new));
+
+        /** The colour it fades to far away (the sheet into the sky, Distant Horizons' deck): {@code far_color}, else its colour. */
+        public int farColor() {
+            return farColorSet.orElse(color);
+        }
+
+        private static int parseColor(String text) {
+            String hex = text.startsWith("#") ? text.substring(1) : text;
+            try {
+                return Integer.parseInt(hex, 16) & 0xFFFFFF;
+            } catch (NumberFormatException e) {
+                return 0xEEF2F5;
+            }
+        }
+
+        private static String formatColor(int color) {
+            return String.format("#%06X", color & 0xFFFFFF);
+        }
+    }
 
     public IslandMath.LayerShape shape() {
         return new IslandMath.LayerShape(cellSize, chance, minRadius, maxRadius, topHeight, depth, yJitter);

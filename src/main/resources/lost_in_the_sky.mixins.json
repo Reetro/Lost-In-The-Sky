@@ -19,7 +19,11 @@
     "BigCannonFreeShotMixin",
     "GearshiftPoweredMixin",
     "AnalogLeverAccessor",
-    "TypewriterKeyMixin"
+    "TypewriterKeyMixin",
+    "HeightmapPlacementMixin"
+  ],
+  "client": [
+    "LevelRendererSkyMixin"
   ],
   "injectors": {
     "defaultRequire": 1

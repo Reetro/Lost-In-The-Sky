@@ -501,6 +501,11 @@ public class SkyIslandFeature extends Feature<NoneFeatureConfiguration> {
         }
     }
 
+    /** Whether a placement is the islands' own mirrored decoration (whose heightmaps are the island tops). */
+    public static boolean isIslandPlacement(PlacementContext context) {
+        return context instanceof IslandPlacement;
+    }
+
     /**
      * Placement context whose heightmaps see only one mirrored biome's island tops in this chunk
      * (anything else reads as the bottom of the world, which heightmap placement skips).

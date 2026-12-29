@@ -15,6 +15,7 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
  * Stops sky islands from casting shadows on the ground.
@@ -42,6 +43,20 @@ public abstract class ChunkSkyLightSourcesMixin implements IslandShadowSources {
     @Inject(method = "fillFrom", at = @At("HEAD"))
     private void lostinthesky$loadIslandBottoms(ChunkAccess chunk, CallbackInfo ci) {
         this.lostinthesky$islandBottoms = IslandShadows.bottomsFor(chunk);
+    }
+
+    /**
+     * A block changed after the chunk's light was set up: another mod's floating land (Terralith's skylands are
+     * features that reach into neighbouring chunks, some already lit) gets its underside here as it's built.
+     */
+    @Inject(method = "update", at = @At("HEAD"))
+    private void lostinthesky$floatingPieceAdded(BlockGetter level, int x, int y, int z, CallbackInfoReturnable<Boolean> cir) {
+        if (level instanceof ChunkAccess chunk) {
+            int[] bottoms = IslandShadows.floatingBlockAdded(chunk, this.lostinthesky$islandBottoms, x, y, z);
+            if (bottoms != null) {
+                this.lostinthesky$islandBottoms = bottoms;
+            }
+        }
     }
 
     @WrapOperation(
