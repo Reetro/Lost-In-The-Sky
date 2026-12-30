@@ -194,6 +194,8 @@ public final class IslandLodColumns {
         if (ground.blockStateWrapper.isLiquid() || groundName.contains("ice")) {
             return pieces;
         }
+        // The whole island has one biome, as when it's built (the ground's at its centre), whatever is under each column.
+        IDhApiBiomeWrapper islandBiome = surface.biome() == null ? null : biome(surface.biome(), level);
         int groundTop = ground.topYBlockPos;
         int surfaceTop = surface.top();
         int shift = surfaceTop - groundTop;
@@ -207,12 +209,14 @@ public final class IslandLodColumns {
             }
             int thick = Math.min(point.topYBlockPos - point.bottomYBlockPos, MIRROR_DEPTH - depth);
             int top = surfaceTop - depth;
-            profile.add(new Piece(top - thick, top, point.blockStateWrapper, point.biomeWrapper));
+            profile.add(new Piece(top - thick, top, point.blockStateWrapper, islandBiome == null ? point.biomeWrapper : islandBiome));
             depth += thick;
         }
-        // The ground's trees and plants, up from it onto the island.
+        // The ground's trees and plants, up from it onto the island: only where the ground is the island's own biome
+        // (the island grows that biome's plants all over; another biome's under its edge never grow on it).
         List<Piece> plants = new ArrayList<>();
-        for (int k = groundIndex - 1; k >= 0; k--) {
+        boolean sameBiome = islandBiome == null || sameBiome(ground.biomeWrapper, islandBiome);
+        for (int k = groundIndex - 1; sameBiome && k >= 0; k--) {
             DhApiTerrainDataPoint point = points.get(k);
             if (point.bottomYBlockPos >= groundTop + PLANTS_HIGH || point.topYBlockPos > islandBottom - GROUND_GAP) {
                 break;
@@ -222,7 +226,7 @@ public final class IslandLodColumns {
                 int top = Math.min(point.topYBlockPos, groundTop + PLANTS_HIGH) + shift;
                 int bottom = point.bottomYBlockPos + shift;
                 if (top > bottom) {
-                    plants.add(new Piece(bottom, top, point.blockStateWrapper, point.biomeWrapper));
+                    plants.add(new Piece(bottom, top, point.blockStateWrapper, islandBiome == null ? point.biomeWrapper : islandBiome));
                 }
             }
         }
@@ -241,6 +245,17 @@ public final class IslandLodColumns {
             }
         }
         return out;
+    }
+
+    private static boolean sameBiome(IDhApiBiomeWrapper a, IDhApiBiomeWrapper b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        if (a == b) {
+            return true;
+        }
+        String one = a.getSerialString();
+        return one != null && one.equals(b.getSerialString());
     }
 
     /** A tree or a plant (or snow lying on the ground): not the ground itself. */

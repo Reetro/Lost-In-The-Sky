@@ -35,10 +35,14 @@ import org.lwjgl.opengl.GL11;
  */
 final class HazeLayer {
     private static final int CELL = 16;
-    /** Slabs through the layer and how much each hides: 1 - (1 - 0.45)^4 is about 0.91 through all of them. */
-    private static final int SUB = 4;
-    private static final float SLAB_ALPHA = 0.45f;
-    /** Share of a slab's cells left out, as gaps (where its gap noise is lowest). */
+    /**
+     * Slabs through the layer and how much each hides, bottom first: the bottom one is solid all across (no gaps), so
+     * nothing is seen straight through; through both, 1 - (1 - 0.85)(1 - 0.6) is about 0.94, at a gap in the top
+     * one 0.85.
+     */
+    private static final int SUB = 2;
+    private static final float[] SLAB_ALPHA = {0.85f, 0.6f};
+    /** Share of the top slab's cells left out, as gaps (where its gap noise is lowest). */
     private static final double GAPS = 0.18;
     /** Bumps are this many blocks a step. */
     private static final int STEP = 4;
@@ -103,13 +107,21 @@ final class HazeLayer {
     /** The deck, with the world's depth. */
     static void renderDeck(List<CloudLayerPayload.Cloud> clouds, double camX, double camY, double camZ, Matrix4f modelView,
                            Matrix4f projection) {
-        double reach = deckReach(clouds, camY);
-        if (reach < CELL) {
+        // Each layer out as far as the view reaches at its own height (a layer far above or below gets less).
+        double[] reach = new double[clouds.size()];
+        long reaches = 0;
+        boolean any = false;
+        for (int c = 0; c < reach.length; c++) {
+            reach[c] = deckReach(clouds.get(c), camY);
+            any |= reach[c] >= CELL;
+            reaches = reaches * 31 + (long) reach[c];
+        }
+        if (!any) {
             return;
         }
         int cellX = (int) Math.floor(camX / CELL);
         int cellZ = (int) Math.floor(camZ / CELL);
-        long key = ((long) cellX << 32) ^ (cellZ & 0xFFFFFFFFL) ^ ((long) reach << 50);
+        long key = (((long) cellX << 32) ^ (cellZ & 0xFFFFFFFFL)) * 1_000_003L ^ reaches;
         if (deck[0] == null || key != deckKey || clouds != deckFor) {
             for (int k = 0; k < SUB; k++) {
                 buildDeck(clouds, k, cellX, cellZ, reach);
@@ -151,13 +163,10 @@ final class HazeLayer {
         RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
     }
 
-    /** How far out (blocks, along the ground) the deck reaches: as far as the view does at the layer's height. */
-    static double deckReach(List<CloudLayerPayload.Cloud> clouds, double camY) {
+    /** How far out (blocks, along the ground) a layer's deck reaches: as far as the view does at its height. */
+    static double deckReach(CloudLayerPayload.Cloud cloud, double camY) {
         double far = Minecraft.getInstance().gameRenderer.getDepthFar() * 0.95;
-        double nearest = Double.MAX_VALUE;
-        for (CloudLayerPayload.Cloud cloud : clouds) {
-            nearest = Math.min(nearest, Math.max(0.0, Math.max(cloud.base() - camY, camY - cloud.base() - cloud.thickness())));
-        }
+        double nearest = Math.max(0.0, Math.max(cloud.base() - camY, camY - cloud.base() - cloud.thickness()));
         // In 64-block steps so it isn't rebuilt every frame.
         double reach = Math.min(MAX_DECK_REACH, Math.sqrt(Math.max(0.0, far * far - nearest * nearest)));
         return Math.floor(reach / 64.0) * 64.0;
@@ -246,11 +255,16 @@ final class HazeLayer {
         out.addVertex(x, y, z).setColor(shade, shade, shade, alpha);
     }
 
-    private static void buildDeck(List<CloudLayerPayload.Cloud> clouds, int slab, int cellX, int cellZ, double reach) {
+    private static void buildDeck(List<CloudLayerPayload.Cloud> clouds, int slab, int cellX, int cellZ, double[] reaches) {
         BufferBuilder out = Tesselator.getInstance().begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
-        int radius = (int) Math.ceil(reach / CELL);
-        long reachSq = (long) radius * radius;
-        for (CloudLayerPayload.Cloud cloud : clouds) {
+        for (int c = 0; c < clouds.size(); c++) {
+            CloudLayerPayload.Cloud cloud = clouds.get(c);
+            double reach = reaches[c];
+            if (reach < CELL) {
+                continue;
+            }
+            int radius = (int) Math.ceil(reach / CELL);
+            long reachSq = (long) radius * radius;
             Slab s = new Slab(cloud, slab);
             for (int i = -radius; i <= radius; i++) {
                 for (int j = -radius; j <= radius; j++) {
@@ -270,7 +284,7 @@ final class HazeLayer {
                     float z1 = z0 + CELL;
                     // Fading over the last quarter of the reach, into the sheet behind it.
                     double d = Math.sqrt((double) i * i + (double) j * j) * CELL / reach;
-                    float alpha = SLAB_ALPHA * (float) Math.clamp((1.0 - d) * 4.0, 0.0, 1.0);
+                    float alpha = SLAB_ALPHA[Math.min(slab, SLAB_ALPHA.length - 1)] * (float) Math.clamp((1.0 - d) * 4.0, 0.0, 1.0);
                     if (alpha <= 0.0f) {
                         continue;
                     }
@@ -318,7 +332,7 @@ final class HazeLayer {
         }
 
         boolean solid(int cx, int cz) {
-            return noise(cx / (BLOB * 0.7), cz / (BLOB * 0.7), 101 + index * 31) >= GAPS;
+            return index == 0 || noise(cx / (BLOB * 0.7), cz / (BLOB * 0.7), 101 + index * 31) >= GAPS;
         }
 
         /** Its underside, stepped up by up to 0.4 of its height. */

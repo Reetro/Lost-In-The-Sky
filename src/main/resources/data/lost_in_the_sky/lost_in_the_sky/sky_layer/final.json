@@ -1,6 +1,6 @@
 {
   "anchor": "sea_level",
-  "offset": 1000,
+  "offset": 1380,
   "y_jitter": 30,
   "cell_size": 500,
   "chance": 1,

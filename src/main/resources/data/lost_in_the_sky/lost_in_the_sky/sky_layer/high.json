@@ -1,6 +1,6 @@
 {
   "anchor": "sea_level",
-  "offset": 800,
+  "offset": 980,
   "y_jitter": 40,
   "cell_size": 436,
   "chance": 0.75,
@@ -8,5 +8,11 @@
   "max_radius": 200,
   "top_height": 14,
   "depth": 95,
-  "cave_chance": 0.9
+  "cave_chance": 0.9,
+  "cloud": {
+    "base": 1125,
+    "thickness": 100,
+    "color": "#EEF2F6",
+    "far_color": "#F2F0EF"
+  }
 }

@@ -366,6 +366,26 @@ Done: the air test, tilting/banking, minimum speed and circling (see AGENTS.md).
 - [ ] Take-off and landing (Justin wants these as nodes later): a run along the ground at full push until past its min speed, then climb; landing: line up, sink on a shallow slope at ~1.2x min speed, cut the push on touching down.
 - [ ] Paths fitted to its turn radius and climb angle (arcs at corners, no steep cruise climbs) for things that can't stop.
 
+### Measuring a plane properly (Justin, 2026-12-29)
+
+Airships stay as they are (one reading per control: their lift and push don't depend on speed). Planes' forces do, so fit them instead of reading once.
+
+- [ ] Wind-tunnel sweep held still: `AeroProbe` at 10-60 blocks/s and nose -0.3 to +0.4, with each surface key held and let go, a few hundred probe calls on the pinned plane. Fit force against speed² (a line through 0) and angle of attack: lift per speed², lift slope, stall angle, slowest flying speed, each surface's strength. Check whether a surface really goes with speed² (prop wash doesn't).
+- [ ] Propeller thrust against speed: a line (thrust at rest less some per block/s), not speed². The probe can't see it (no airflow on a pinned plane), so fit it in flight.
+- [ ] Prop wash over the tail: depends on throttle as well as speed; in flight only.
+- [ ] Everything about the centre of mass (Sable's `MassData`, read every tick since it moves when blocks are added, shot off or loaded), in the plane's own forward/up/right axes, turned into angular acceleration with the full inverse inertia tensor (a long thin plane's yaw also rolls it). `ForceSensor` already does this; keep it that way in anything new.
+- [ ] Aerodynamic centre / pitch stability: from the sweep, pitching torque against angle; its slope says whether the air's push acts behind the centre of mass (stable, noses back down by itself) or in front (unstable, the autopilot must hold the nose). Show it in `/shipai` ("unstable in pitch: move weight forward").
+- [ ] Torque test (Justin is building it): a rig that swings the plane through known motions and records the forces.
+  - One axis at a time (roll, then pitch, then yaw), small swings (about ±0.2 rad) so the air stays linear.
+  - A sine swing, angle = A·sin(2πft), so rate and acceleration are exact; two or three frequencies to tell damping from stiffness.
+  - Fit per axis: torque = D·rate + K·angle + B·surface + τ0 (damping, stiffness, each surface's strength, trim). Some runs with surfaces held still, some sweeping one, so B comes out apart from D and K.
+  - Damping needs airflow: either while it flies steady, or by giving `AeroProbe` each point's velocity (forward speed + rate × distance from the centre of mass; it already takes a spin input, now passed as zero), so damping shows without flying. Repeat at a few speeds and fit each against speed².
+  - Read torque from `ForceSensor` (or the pin's reaction when pinned), not from the motion (differentiating twice is too noisy).
+  - Drive it with `FlightAssist`'s sub-step hook (`addLinearAndAngularVelocity`) in flight, or by turning the pin's orientation a little each tick when pinned.
+  - Generic: it swings whatever body it's given; planes just come out with big D and K.
+  - Plain Java first, with a sim harness: a made-up plane with known coefficients, and check the fit gets them back before trying it in game.
+- [ ] Feed what's fitted into `PlaneControl` (its gains and damping as starting values instead of autotuning from nothing) and `PlaneAutopilot`/`FlightAssist` (lift curve, stall speed, turn rate). Keep the in-flight least squares for what the probe can't see, with the assist covering the error until it settles.
+
 ## Decisions (Justin, 2026-11-30)
 - [X] Behavior tree only, or Blueprint-style logic wires too? (Needed before step 1. Recommended: tree only, with variables; logic wires about double the work.)
   - We need logic with variables so blueprint style logic

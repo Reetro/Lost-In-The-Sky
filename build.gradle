@@ -89,18 +89,31 @@ neoForge {
 configurations {
     runtimeClasspath.extendsFrom localRuntime
     sableJar { transitive = false }
-    sodiumJar { transitive = false }
+    runModsJar { transitive = false }
+    shaderPack { transitive = false }
     aeronauticsJar { transitive = false }
 }
 
-// Sodium's jar is a loader for the real mod, which it carries inside and loads itself: it only works from a mods
-// folder, as in the modpack, not on the dev classpath. So before the dev game starts it's copied into run/mods.
-var sodiumIntoRunMods = tasks.register("sodiumIntoRunMods", Copy) {
-    from(configurations.sodiumJar)
+// Test-only client mods that must load from a mods folder, as in the modpack, not from the dev classpath: Sodium's jar
+// is a loader for the real mod, which it carries inside and loads itself, and Iris and Create: Shader Fixes need
+// Sodium beside them. So before the dev game starts they're copied into run/mods, and the shader pack into
+// run/shaderpacks. Files a version change leaves behind are removed (only ones named like these mods).
+var runModsIntoRun = tasks.register("runModsIntoRun", Copy) {
+    from(configurations.runModsJar)
     into layout.projectDirectory.dir("run/mods")
-    rename { "sodium-neoforge-mc1.21.1.jar" }
+    def mods = layout.projectDirectory.dir("run/mods").asFile
+    def names = configurations.runModsJar.elements.map { files -> files.collect { it.asFile.name } }
+    doFirst {
+        def keep = names.get() as Set
+        mods.listFiles()?.findAll { f -> !keep.contains(f.name) && f.name ==~ /(sodium|iris|create-shader-fixes|createshaderfixes).*\.jar/ }?.each { it.delete() }
+    }
 }
-tasks.matching { it.name == "runClient" }.configureEach { dependsOn(sodiumIntoRunMods) }
+var shaderPackIntoRun = tasks.register("shaderPackIntoRun", Copy) {
+    from(configurations.shaderPack)
+    into layout.projectDirectory.dir("run/shaderpacks")
+    rename { "ComplementaryReimagined.zip" }
+}
+tasks.matching { it.name == "runClient" }.configureEach { dependsOn(runModsIntoRun, shaderPackIntoRun) }
 
 // Sable's math/API types (Pose3d etc.) live in a jar nested inside Sable (sable-companion).
 // FML loads it at runtime; for compiling we pull it out of the Sable jar.
@@ -155,8 +168,12 @@ dependencies {
     compileOnly("maven.modrinth:distanthorizons:${distanthorizons_version}") { transitive = false }
     runtimeOnly("maven.modrinth:distanthorizons:${distanthorizons_version}") { transitive = false }
     runtimeOnly("maven.modrinth:turbo-for-distant-horizons:${dhturbo_version}") { transitive = false }
-    // Sodium (not a dependency): only in the dev game, as in the modpack.
-    sodiumJar("curse.maven:sodium-394468:${sodium_file_id}")
+    // Sodium, Iris, Create: Shader Fixes and Complementary Reimagined (not dependencies): only in the dev game, as
+    // in the modpack, to test with shaders.
+    runModsJar("curse.maven:sodium-394468:${sodium_file_id}")
+    runModsJar("curse.maven:iris-455508:${iris_file_id}")
+    runModsJar("curse.maven:create-shader-fixes-1676497:${createshaderfixes_file_id}")
+    shaderPack("curse.maven:complementary-reimagined-627557:${complementary_file_id}@zip")
 }
 
 var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
@@ -198,6 +215,7 @@ idea {
 //   lits_server_mods=MinecraftServer/mods where its mods folder is (relative to that user's home)
 //   lits_discord_webhook=https://discord.com/api/webhooks/...   the release channel's webhook
 //   lits_rcon_port=25575, lits_rcon_password=...  the server's RCON (server.properties), to stop it for the restart
+//   lits_profile_mods=/home/you/curseforge/minecraft/Instances/<profile>/mods   a local CurseForge profile's mods folder
 // On the server, MinecraftServer/start.sh runs it in a terminal window and starts it again when a deploy stopped it.
 // Run: ./gradlew release   (optionally -Pnotes="what changed")
 
@@ -209,6 +227,7 @@ def releaseSettings = [
         rconPort: (project.findProperty('lits_rcon_port') ?: '25575').toString(),
         rconPassword: project.findProperty('lits_rcon_password')?.toString(),
         notes  : project.findProperty('notes')?.toString(),
+        profileMods: project.findProperty('lits_profile_mods')?.toString(),
 ]
 def releaseJar = tasks.named('jar').flatMap { it.archiveFile }
 def releaseModId = mod_id.toString()
@@ -355,8 +374,35 @@ tasks.register('discordRelease') {
     }
 }
 
+tasks.register('deployProfile') {
+    group = 'release'
+    description = 'Copies the built mod jar into the local CurseForge profile, replacing the old one.'
+    dependsOn tasks.named('jar')
+    def settings = releaseSettings
+    def jarFile = releaseJar
+    def modId = releaseModId
+    doLast { task ->
+        def folder = settings.profileMods
+        if (folder == null || folder.isBlank()) {
+            throw new GradleException("lits_profile_mods isn't set: add it to ~/.gradle/gradle.properties (see the release section of build.gradle)")
+        }
+        def mods = new File(folder)
+        if (!mods.isDirectory()) {
+            throw new GradleException("lits_profile_mods (${mods}) isn't a folder")
+        }
+        def jar = jarFile.get().asFile
+        mods.listFiles().findAll { it.isFile() && it.name.startsWith("${modId}-") && it.name.endsWith('.jar') && it.name != jar.name }
+                .each { old ->
+                    if (!old.delete()) throw new GradleException("Couldn't remove ${old} (is the game running?)")
+                    task.logger.lifecycle("Removed ${old.name} from the profile")
+                }
+        java.nio.file.Files.copy(jar.toPath(), new File(mods, jar.name).toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        task.logger.lifecycle("Copied ${jar.name} to ${mods}")
+    }
+}
+
 tasks.register('release') {
     group = 'release'
-    description = 'Raises mod_version, builds the jar, sends it to the test server and posts it to Discord.'
-    dependsOn 'deployServer', 'discordRelease'
+    description = 'Raises mod_version, builds the jar, sends it to the test server and the local CurseForge profile, and posts it to Discord.'
+    dependsOn 'deployServer', 'deployProfile', 'discordRelease'
 }

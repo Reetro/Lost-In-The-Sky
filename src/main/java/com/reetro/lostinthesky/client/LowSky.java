@@ -17,8 +17,9 @@ import org.joml.Matrix4f;
 import org.joml.Vector3f;
 
 /**
- * Under a cloud layer the sun and moon would be behind it, so there they're drawn on a low arc instead: rising and
- * setting where and when they do, but leaning over to the south so they peak just under where the haze closes in
+ * Under a cloud layer the sun and moon would be behind it, so there they're drawn lower instead: on the sky's own path,
+ * rising and setting where and when they do, but their height scaled so the top of the path is just under where the
+ * haze closes in; near the top, where they'd cross over, they fade out behind the haze and in again on the other side
  * ({@link #peak}). Drawn in the sky, as Minecraft draws them: straight after it, over the haze's sky sheet, so
  * everything drawn later (terrain, islands, the haze's blocky deck) comes in front of them. Distant Horizons' far
  * deck leaves a gap where they are ({@link #hides}, used by {@link DistantHorizonsClouds}). Minecraft's own sun, moon and stars are
@@ -29,14 +30,63 @@ final class LowSky {
     private static final ResourceLocation MOON = ResourceLocation.withDefaultNamespace("textures/environment/moon_phases.png");
     /** Their highest point is this share of the angle at which the haze's blocky deck starts, overhead. */
     private static final double PEAK_SHARE = 0.7;
-    /** As Minecraft draws them (a quad 100 out). */
-    private static final float SCALE = 1.0f;
     /** How wide (radians from their middle) a gap Distant Horizons' deck leaves round each. */
     private static final double GAP_ANGLE = 0.16;
 
     /** Where they are this frame (world directions), or null when they aren't drawn here. */
     private static volatile Vector3f sunDirection;
     private static volatile Vector3f moonDirection;
+
+    /** Above this height on the sky's path (radians) they fade out, gone behind the haze, and in again past the top. */
+    private static final double FADE_FROM = Math.toRadians(62.0);
+    private static final double FADE_TO = Math.toRadians(80.0);
+
+    /**
+     * Where something on the sky's own path ({@code angle} degrees round it, 0 overhead, as the sky turns it) is drawn:
+     * the same way round, rising and setting where and when it does, but its height scaled so the top of the path is
+     * {@code peak}; near the top, where it would cross over, it fades out ({@code shown[0]}, 0 to 1), and it's null
+     * when it's not shown at all. Under the horizon it's left where it is.
+     */
+    private static Vector3f lowered(float angle, double peak, float[] shown) {
+        Vector3f sky = new Matrix4f().rotateY((float) Math.toRadians(-90.0)).rotateX((float) Math.toRadians(angle))
+                .transformDirection(new Vector3f(0.0f, 1.0f, 0.0f));
+        double flat = Math.sqrt(sky.x * sky.x + sky.z * sky.z);
+        double height = Math.atan2(sky.y, flat);
+        if (height <= 0.0) {
+            shown[0] = 1.0f;
+            return sky;
+        }
+        shown[0] = (float) Math.clamp((FADE_TO - height) / (FADE_TO - FADE_FROM), 0.0, 1.0);
+        if (shown[0] <= 0.0f || flat < 1e-6) {
+            return null;
+        }
+        double low = height * peak / (Math.PI / 2);
+        return new Vector3f((float) (sky.x / flat * Math.cos(low)), (float) Math.sin(low), (float) (sky.z / flat * Math.cos(low)));
+    }
+
+    /** A picture {@code size} half-wide, 100 out toward {@code direction}, facing back, its top toward the sky. */
+    private static void quad(Matrix4f modelView, Vector3f direction, float size, float u0, float v0, float u1, float v1) {
+        Vector3f middle = new Vector3f(direction).mul(100.0f);
+        // Looking toward it: right is the direction crossed with up, its top is right crossed with the direction.
+        Vector3f right = new Vector3f(direction).cross(0.0f, 1.0f, 0.0f);
+        if (right.lengthSquared() < 1e-6f) {
+            right.set(1.0f, 0.0f, 0.0f);
+        }
+        right.normalize(size);
+        Vector3f up = new Vector3f(right).cross(direction).normalize(size);
+        BufferBuilder out = Tesselator.getInstance().begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
+        corner(out, modelView, middle, right, up, -1, 1).setUv(u0, v0);
+        corner(out, modelView, middle, right, up, 1, 1).setUv(u1, v0);
+        corner(out, modelView, middle, right, up, 1, -1).setUv(u1, v1);
+        corner(out, modelView, middle, right, up, -1, -1).setUv(u0, v1);
+        BufferUploader.drawWithShader(out.buildOrThrow());
+    }
+
+    private static com.mojang.blaze3d.vertex.VertexConsumer corner(BufferBuilder out, Matrix4f modelView, Vector3f middle,
+                                                                   Vector3f right, Vector3f up, int sx, int sy) {
+        return out.addVertex(modelView, middle.x + right.x * sx + up.x * sy, middle.y + right.y * sx + up.y * sy,
+                middle.z + right.z * sx + up.z * sy);
+    }
 
     /** Not drawn this frame (above or in a layer, nothing sent): nothing to leave a gap for. */
     static void none() {
@@ -92,27 +142,31 @@ final class LowSky {
     private LowSky() {
     }
 
-    /** Under every cloud layer, so the sky's sun and moon are hidden and these drawn. */
+    /** Under a cloud layer (any one above the camera), so the sky's sun and moon are hidden and these drawn. */
     static boolean under(List<CloudLayerPayload.Cloud> clouds, double camY) {
-        if (clouds.isEmpty()) {
-            return false;
-        }
+        return above(clouds, camY) != null;
+    }
+
+    /** The nearest cloud layer above the camera, or null. */
+    @org.jetbrains.annotations.Nullable
+    static CloudLayerPayload.Cloud above(List<CloudLayerPayload.Cloud> clouds, double camY) {
+        CloudLayerPayload.Cloud nearest = null;
         for (CloudLayerPayload.Cloud cloud : clouds) {
-            if (camY >= cloud.base()) {
-                return false;
+            if (cloud.base() > camY && (nearest == null || cloud.base() < nearest.base())) {
+                nearest = cloud;
             }
         }
-        return true;
+        return nearest;
     }
 
     /** How high (degrees) the arc peaks: under the angle at which the haze above the camera begins. */
     static double peak(List<CloudLayerPayload.Cloud> clouds, double camY) {
-        int base = Integer.MAX_VALUE;
-        for (CloudLayerPayload.Cloud cloud : clouds) {
-            base = Math.min(base, cloud.base());
+        CloudLayerPayload.Cloud over = above(clouds, camY);
+        if (over == null) {
+            return MAX_PEAK;
         }
-        double dy = Math.max(1.0, base - camY);
-        double reach = HazeLayer.deckReach(clouds, camY);
+        double dy = Math.max(1.0, over.base() - camY);
+        double reach = HazeLayer.deckReach(over, camY);
         double opens = Math.toDegrees(Math.atan2(dy, Math.max(1.0, reach)));
         return Math.clamp(opens * PEAK_SHARE, MIN_PEAK, MAX_PEAK);
     }
@@ -123,14 +177,12 @@ final class LowSky {
         if (alpha <= 0.0f) {
             return;
         }
-        // The sky's own path is a circle through the zenith, east to west; leaning it over to the south about the
-        // east-west axis keeps its rising and setting points and lowers its top to the peak.
-        float lean = (float) Math.toRadians(90.0 - peak(clouds, camY));
+        double peak = Math.toRadians(peak(clouds, camY));
         float time = level.getTimeOfDay(partialTick) * 360.0f;
-        sunDirection = new Matrix4f().rotateX(lean).rotateY((float) Math.toRadians(-90.0)).rotateX((float) Math.toRadians(time))
-                .transformDirection(new Vector3f(0.0f, 1.0f, 0.0f));
-        moonDirection = new Matrix4f().rotateX(lean).rotateY((float) Math.toRadians(-90.0))
-                .rotateX((float) Math.toRadians(time + 180.0f)).transformDirection(new Vector3f(0.0f, 1.0f, 0.0f));
+        float[] sunShown = new float[1];
+        float[] moonShown = new float[1];
+        sunDirection = lowered(time, peak, sunShown);
+        moonDirection = lowered(time + 180.0f, peak, moonShown);
         RenderSystem.enableBlend();
         RenderSystem.blendFuncSeparate(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE,
                 GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ZERO);
@@ -144,35 +196,23 @@ final class LowSky {
         Matrix4f projectionBefore = new Matrix4f(RenderSystem.getProjectionMatrix());
         RenderSystem.setProjectionMatrix(projection, RenderSystem.getVertexSorting());
 
-        // The sun.
-        Matrix4f sun = new Matrix4f(modelView).rotateX(lean).rotateY((float) Math.toRadians(-90.0))
-                .rotateX((float) Math.toRadians(time)).scale(SCALE);
+        RenderSystem.disableCull();
+        // Each faces the camera with its edges level with the horizon.
         RenderSystem.setShaderTexture(0, SUN);
-        float size = 30.0f;
-        BufferBuilder out = Tesselator.getInstance().begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
-        out.addVertex(sun, -size, 100.0f, -size).setUv(0.0f, 0.0f);
-        out.addVertex(sun, size, 100.0f, -size).setUv(1.0f, 0.0f);
-        out.addVertex(sun, size, 100.0f, size).setUv(1.0f, 1.0f);
-        out.addVertex(sun, -size, 100.0f, size).setUv(0.0f, 1.0f);
-        BufferUploader.drawWithShader(out.buildOrThrow());
-
-        // The moon: half a day round the same arc (on the sky's path it's opposite the sun, which on a leaning circle
-        // would put it under the ground at midnight), with its phase.
-        Matrix4f moon = new Matrix4f(modelView).rotateX(lean).rotateY((float) Math.toRadians(-90.0))
-                .rotateX((float) Math.toRadians(time + 180.0f)).scale(SCALE);
+        RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, alpha * sunShown[0]);
+        if (sunDirection != null) {
+            quad(modelView, sunDirection, 30.0f, 0.0f, 0.0f, 1.0f, 1.0f);
+        }
+        // The moon, opposite the sun on the sky's path, with its phase.
         RenderSystem.setShaderTexture(0, MOON);
         int phase = level.getMoonPhase();
         float u0 = (phase % 4) / 4.0f;
         float v0 = (phase / 4 % 2) / 2.0f;
-        float u1 = u0 + 0.25f;
-        float v1 = v0 + 0.5f;
-        size = 20.0f;
-        out = Tesselator.getInstance().begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
-        out.addVertex(moon, -size, 100.0f, -size).setUv(u1, v1);
-        out.addVertex(moon, size, 100.0f, -size).setUv(u0, v1);
-        out.addVertex(moon, size, 100.0f, size).setUv(u0, v0);
-        out.addVertex(moon, -size, 100.0f, size).setUv(u1, v0);
-        BufferUploader.drawWithShader(out.buildOrThrow());
+        RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, alpha * moonShown[0]);
+        if (moonDirection != null) {
+            quad(modelView, moonDirection, 20.0f, u0, v0, u0 + 0.25f, v0 + 0.5f);
+        }
+        RenderSystem.enableCull();
 
         RenderSystem.setProjectionMatrix(projectionBefore, RenderSystem.getVertexSorting());
         RenderSystem.getModelViewStack().popMatrix();

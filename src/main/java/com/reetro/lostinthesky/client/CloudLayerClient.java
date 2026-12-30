@@ -34,7 +34,7 @@ public final class CloudLayerClient {
         }
     }
 
-    /** The camera is under every cloud layer (the sky's own sun and moon are hidden, {@link LowSky} draws them). */
+    /** A cloud layer is above the camera (the sky's own sun and moon are hidden, {@link LowSky} draws them). */
     public static boolean underClouds() {
         net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
         return mc.level != null && mc.level.effects() instanceof SkyEffects
