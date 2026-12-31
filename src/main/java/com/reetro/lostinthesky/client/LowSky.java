@@ -21,21 +21,14 @@ import org.joml.Vector3f;
  * rising and setting where and when they do, but their height scaled so the top of the path is just under where the
  * haze closes in; near the top, where they'd cross over, they fade out behind the haze and in again on the other side
  * ({@link #peak}). Drawn in the sky, as Minecraft draws them: straight after it, over the haze's sky sheet, so
- * everything drawn later (terrain, islands, the haze's blocky deck) comes in front of them. Distant Horizons' far
- * deck leaves a gap where they are ({@link #hides}, used by {@link DistantHorizonsClouds}). Minecraft's own sun, moon and stars are
- * hidden meanwhile (by {@code mixin/LevelRendererSkyMixin}).
+ * everything drawn later (terrain, islands, the haze's blocky deck) comes in front of them. Minecraft's own
+ * sun, moon and stars are hidden meanwhile (by {@code mixin/LevelRendererSkyMixin}).
  */
 final class LowSky {
     private static final ResourceLocation SUN = ResourceLocation.withDefaultNamespace("textures/environment/sun.png");
     private static final ResourceLocation MOON = ResourceLocation.withDefaultNamespace("textures/environment/moon_phases.png");
     /** Their highest point is this share of the angle at which the haze's blocky deck starts, overhead. */
     private static final double PEAK_SHARE = 0.7;
-    /** How wide (radians from their middle) a gap Distant Horizons' deck leaves round each. */
-    private static final double GAP_ANGLE = 0.16;
-
-    /** Where they are this frame (world directions), or null when they aren't drawn here. */
-    private static volatile Vector3f sunDirection;
-    private static volatile Vector3f moonDirection;
 
     /** Above this height on the sky's path (radians) they fade out, gone behind the haze, and in again past the top. */
     private static final double FADE_FROM = Math.toRadians(62.0);
@@ -88,54 +81,6 @@ final class LowSky {
                 middle.z + right.z * sx + up.z * sy);
     }
 
-    /** Not drawn this frame (above or in a layer, nothing sent): nothing to leave a gap for. */
-    static void none() {
-        sunDirection = null;
-        moonDirection = null;
-    }
-
-    /**
-     * Whether a piece of cloud deck (a square, middle and half its width, from {@code bottom} to {@code top}) would be in
-     * front of the sun or the moon seen from the camera: the line toward either, widened by {@link #GAP_ANGLE}, passes
-     * over the square while it's within those heights.
-     */
-    static boolean hides(double camX, double camY, double camZ, double midX, double midZ, double half, double bottom, double top) {
-        return hides(sunDirection, camX, camY, camZ, midX, midZ, half, bottom, top)
-                || hides(moonDirection, camX, camY, camZ, midX, midZ, half, bottom, top);
-    }
-
-    private static boolean hides(Vector3f direction, double camX, double camY, double camZ, double midX, double midZ,
-                                 double half, double bottom, double top) {
-        if (direction == null || camY >= bottom) {
-            return false;
-        }
-        double flat = Math.sqrt(direction.x * direction.x + direction.z * direction.z);
-        if (flat < 1e-4) {
-            return true;
-        }
-        double elevation = Math.atan2(direction.y, flat);
-        // Along the ground toward it: from where its disc's top edge enters the deck to where its bottom edge leaves.
-        double near = (bottom - camY) / Math.tan(Math.min(Math.PI / 2 - 1e-3, elevation + GAP_ANGLE));
-        double low = elevation - GAP_ANGLE;
-        double far = low <= 1e-3 ? Double.MAX_VALUE : (top - camY) / Math.tan(low);
-        if (elevation + GAP_ANGLE <= 0.0) {
-            return false;
-        }
-        double hx = direction.x / flat;
-        double hz = direction.z / flat;
-        // The square's middle along that way and across it.
-        double rx = midX - camX;
-        double rz = midZ - camZ;
-        double along = rx * hx + rz * hz;
-        double across = Math.abs(rz * hx - rx * hz);
-        double reach = half * Math.sqrt(2.0);
-        if (along + reach < near || along - reach > far) {
-            return false;
-        }
-        // Its disc is this wide across, that far out.
-        return across < reach + Math.max(0.0, along) * Math.tan(GAP_ANGLE);
-    }
-
     private static final double MIN_PEAK = 5.0;
     private static final double MAX_PEAK = 40.0;
 
@@ -181,8 +126,8 @@ final class LowSky {
         float time = level.getTimeOfDay(partialTick) * 360.0f;
         float[] sunShown = new float[1];
         float[] moonShown = new float[1];
-        sunDirection = lowered(time, peak, sunShown);
-        moonDirection = lowered(time + 180.0f, peak, moonShown);
+        Vector3f sunDirection = lowered(time, peak, sunShown);
+        Vector3f moonDirection = lowered(time + 180.0f, peak, moonShown);
         RenderSystem.enableBlend();
         RenderSystem.blendFuncSeparate(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE,
                 GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ZERO);

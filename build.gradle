@@ -162,12 +162,6 @@ dependencies {
     runtimeOnly("curse.maven:terralith-513688:${terralith_file_id}") { transitive = false }
     runtimeOnly("curse.maven:lithostitched-936015:${lithostitched_file_id}") { transitive = false }
 
-    // Distant Horizons (optional): its own lighting of far terrain is fixed so islands cast no shadow there either
-    // (mixin config lost_in_the_sky.distanthorizons.mixins.json, applied only when it's loaded). Turbo for Distant
-    // Horizons (optional, a faster generator for it) only for testing.
-    compileOnly("maven.modrinth:distanthorizons:${distanthorizons_version}") { transitive = false }
-    runtimeOnly("maven.modrinth:distanthorizons:${distanthorizons_version}") { transitive = false }
-    runtimeOnly("maven.modrinth:turbo-for-distant-horizons:${dhturbo_version}") { transitive = false }
     // Sodium, Iris, Create: Shader Fixes and Complementary Reimagined (not dependencies): only in the dev game, as
     // in the modpack, to test with shaders.
     runModsJar("curse.maven:sodium-394468:${sodium_file_id}")

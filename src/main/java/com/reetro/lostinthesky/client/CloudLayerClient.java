@@ -6,16 +6,14 @@ import java.util.List;
 import net.minecraft.client.renderer.FogRenderer;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.ModList;
 import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ViewportEvent;
 
 /**
  * The cloud layers the server sent ({@link CloudLayerPayload}): in place of Minecraft's own clouds in the overworld,
- * a thick blocky haze to the horizon ({@link HazeLayer}: a sheet painted after the sky, a deck of cloud blocks with the world's depth; {@link SkyEffects} keeps Minecraft's own from drawing); past that, with Distant
- * Horizons, a solid deck in its own rendering ({@link DistantHorizonsClouds}). Inside a layer, thick fog in its colour.
+ * a thick blocky haze to the horizon ({@link HazeLayer}: a sheet painted after the sky, a deck of cloud blocks with the world's depth; {@link SkyEffects} keeps Minecraft's own from drawing).
+ * Inside a layer, thick fog in its colour.
  */
 @EventBusSubscriber(modid = LostInTheSky.MODID, value = Dist.CLIENT)
 public final class CloudLayerClient {
@@ -29,9 +27,6 @@ public final class CloudLayerClient {
 
     public static void handle(CloudLayerPayload payload) {
         clouds = payload.clouds();
-        if (ModList.get().isLoaded("distanthorizons")) {
-            DistantHorizonsClouds.changed(clouds);
-        }
     }
 
     /** A cloud layer is above the camera (the sky's own sun and moon are hidden, {@link LowSky} draws them). */
@@ -49,9 +44,6 @@ public final class CloudLayerClient {
     public static void onLogout(ClientPlayerNetworkEvent.LoggingOut event) {
         clouds = List.of();
         HazeLayer.reset();
-        if (ModList.get().isLoaded("distanthorizons")) {
-            DistantHorizonsClouds.changed(clouds);
-        }
     }
 
     /** How deep inside a layer the camera is: 0 outside, 1 a full {@link #FOG_EDGE} in from its edges. */
@@ -65,7 +57,6 @@ public final class CloudLayerClient {
     @SubscribeEvent
     public static void onRenderLevel(net.neoforged.neoforge.client.event.RenderLevelStageEvent event) {
         if (clouds.isEmpty()) {
-            LowSky.none();
             return;
         }
         net.neoforged.neoforge.client.event.RenderLevelStageEvent.Stage stage = event.getStage();
@@ -76,8 +67,6 @@ public final class CloudLayerClient {
             if (level != null && LowSky.under(clouds, cam.y)) {
                 LowSky.render(level, clouds, cam.y, event.getPartialTick().getGameTimeDeltaPartialTick(false),
                         event.getModelViewMatrix(), event.getProjectionMatrix());
-            } else {
-                LowSky.none();
             }
         } else if (stage == net.neoforged.neoforge.client.event.RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
             HazeLayer.renderDeck(clouds, cam.x, cam.y, cam.z, event.getModelViewMatrix(), event.getProjectionMatrix());
@@ -119,7 +108,7 @@ public final class CloudLayerClient {
         }
     }
 
-    /** The overworld's sky effects; with Distant Horizons, its far cloud deck once the game starts. */
+    /** The overworld's sky effects, registered as the game starts. */
     @EventBusSubscriber(modid = LostInTheSky.MODID, value = Dist.CLIENT)
     public static final class Setup {
         private Setup() {
@@ -129,13 +118,6 @@ public final class CloudLayerClient {
         @SubscribeEvent
         public static void onRegisterEffects(net.neoforged.neoforge.client.event.RegisterDimensionSpecialEffectsEvent event) {
             event.register(net.minecraft.world.level.dimension.BuiltinDimensionTypes.OVERWORLD_EFFECTS, new SkyEffects());
-        }
-
-        @SubscribeEvent
-        public static void onClientSetup(FMLClientSetupEvent event) {
-            if (ModList.get().isLoaded("distanthorizons")) {
-                event.enqueueWork(DistantHorizonsClouds::init);
-            }
         }
     }
 }

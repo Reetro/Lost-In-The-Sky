@@ -31,7 +31,7 @@ import org.lwjgl.opengl.GL11;
  * terrain fades into as well.
  * <p>
  * Both take their colour each frame from the sky's haze (the fog colour) with some of the layer's own. Drawn whatever
- * the cloud setting is: it's part of the world, and Distant Horizons turns Minecraft's clouds off.
+ * the cloud setting is: it's part of the world.
  */
 final class HazeLayer {
     private static final int CELL = 16;

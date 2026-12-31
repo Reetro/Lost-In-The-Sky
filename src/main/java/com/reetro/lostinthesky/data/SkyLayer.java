@@ -63,7 +63,7 @@ public record SkyLayer(Anchor anchor, int offset, int maxY, int yJitter, int cel
                 Codec.STRING.xmap(Cloud::parseColor, Cloud::formatColor).optionalFieldOf("far_color").forGetter(Cloud::farColorSet)
         ).apply(i, Cloud::new));
 
-        /** The colour it fades to far away (the sheet into the sky, Distant Horizons' deck): {@code far_color}, else its colour. */
+        /** The colour it fades to far away (the sheet into the sky): {@code far_color}, else its colour. */
         public int farColor() {
             return farColorSet.orElse(color);
         }
