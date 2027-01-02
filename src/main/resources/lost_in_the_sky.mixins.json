@@ -20,9 +20,11 @@
     "GearshiftPoweredMixin",
     "AnalogLeverAccessor",
     "TypewriterKeyMixin",
-    "HeightmapPlacementMixin"
+    "HeightmapPlacementMixin",
+    "DistantSkyLightMixin"
   ],
   "client": [
+    "GameRendererFarMixin",
     "LevelRendererSkyMixin"
   ],
   "injectors": {

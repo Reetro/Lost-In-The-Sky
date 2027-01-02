@@ -47,6 +47,10 @@ repositories {
         url = "https://cursemaven.com" // CurseForge files: Create Big Cannons, RPL
         content { includeGroup "curse.maven" }
     }
+    flatDir { // Just Over The Horizon, as a jar in this project
+        dirs 'libs'
+        content { includeGroup "dev.justoverthehorizon" }
+    }
 }
 
 base {
@@ -90,14 +94,12 @@ configurations {
     runtimeClasspath.extendsFrom localRuntime
     sableJar { transitive = false }
     runModsJar { transitive = false }
-    shaderPack { transitive = false }
     aeronauticsJar { transitive = false }
 }
 
-// Test-only client mods that must load from a mods folder, as in the modpack, not from the dev classpath: Sodium's jar
-// is a loader for the real mod, which it carries inside and loads itself, and Iris and Create: Shader Fixes need
-// Sodium beside them. So before the dev game starts they're copied into run/mods, and the shader pack into
-// run/shaderpacks. Files a version change leaves behind are removed (only ones named like these mods).
+// Sodium must load from a mods folder, as in the modpack, not from the dev classpath: its jar is a loader for the real
+// mod, which it carries inside and loads itself. So before the dev game starts it's copied into run/mods. A file a
+// version change leaves behind is removed.
 var runModsIntoRun = tasks.register("runModsIntoRun", Copy) {
     from(configurations.runModsJar)
     into layout.projectDirectory.dir("run/mods")
@@ -105,15 +107,12 @@ var runModsIntoRun = tasks.register("runModsIntoRun", Copy) {
     def names = configurations.runModsJar.elements.map { files -> files.collect { it.asFile.name } }
     doFirst {
         def keep = names.get() as Set
-        mods.listFiles()?.findAll { f -> !keep.contains(f.name) && f.name ==~ /(sodium|iris|create-shader-fixes|createshaderfixes).*\.jar/ }?.each { it.delete() }
+        mods.listFiles()?.findAll { f -> !keep.contains(f.name) && f.name ==~ /sodium.*\.jar/ }?.each { it.delete() }
     }
 }
-var shaderPackIntoRun = tasks.register("shaderPackIntoRun", Copy) {
-    from(configurations.shaderPack)
-    into layout.projectDirectory.dir("run/shaderpacks")
-    rename { "ComplementaryReimagined.zip" }
-}
-tasks.matching { it.name == "runClient" }.configureEach { dependsOn(runModsIntoRun, shaderPackIntoRun) }
+// On IDE sync (a Gradle reload) too: IntelliJ's Client run starts the game itself and runs no Gradle task first.
+tasks.matching { it.name == "prepareClientRun" }.configureEach { dependsOn(runModsIntoRun) }
+neoForge.ideSyncTask runModsIntoRun
 
 // Sable's math/API types (Pose3d etc.) live in a jar nested inside Sable (sable-companion).
 // FML loads it at runtime; for compiling we pull it out of the Sable jar.
@@ -156,18 +155,18 @@ dependencies {
     implementation("curse.maven:create-big-cannons-646668:${cbc_file_id}") { transitive = false }
     implementation("curse.maven:ritchies-projectile-library-1279407:${rpl_file_id}") { transitive = false }
 
+    // Just Over The Horizon: a required dependency (neoforge.mods.toml) players install themselves, loaded in the dev game.
+    // Nothing compiles against it (only a mixin names it). To update it, see joth_version in gradle.properties.
+    runtimeOnly("dev.justoverthehorizon:just_over_the_horizon-neoforge-${minecraft_version}:${joth_version}")
+
     // For testing in runClient/runServer: Tectonic (not a dependency) and Terralith (optional: adds its cave biomes to
     // cave islands), which needs Lithostitched.
     runtimeOnly("curse.maven:tectonic-686836:${tectonic_file_id}") { transitive = false }
     runtimeOnly("curse.maven:terralith-513688:${terralith_file_id}") { transitive = false }
     runtimeOnly("curse.maven:lithostitched-936015:${lithostitched_file_id}") { transitive = false }
 
-    // Sodium, Iris, Create: Shader Fixes and Complementary Reimagined (not dependencies): only in the dev game, as
-    // in the modpack, to test with shaders.
+    // Sodium: not this mod's dependency, but Just Over The Horizon won't start a client without it.
     runModsJar("curse.maven:sodium-394468:${sodium_file_id}")
-    runModsJar("curse.maven:iris-455508:${iris_file_id}")
-    runModsJar("curse.maven:create-shader-fixes-1676497:${createshaderfixes_file_id}")
-    shaderPack("curse.maven:complementary-reimagined-627557:${complementary_file_id}@zip")
 }
 
 var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {

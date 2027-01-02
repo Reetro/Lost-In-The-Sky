@@ -74,6 +74,8 @@ public final class SkyWorld {
     private final Map<Long, Optional<Island>> islandCache = new ConcurrentHashMap<>();
     private final Map<Long, Optional<Placed>> placedCache = new ConcurrentHashMap<>();
     private final Map<Long, IslandMath.Caves> caveCache = new ConcurrentHashMap<>();
+    /** Ground heights by block column. Starts large, so threads asking for different columns rarely wait for each other. */
+    private final Map<Long, Integer> groundHeights = new ConcurrentHashMap<>(4_096);
     private volatile boolean warnedNoOverworld;
 
     // ------------------------------------------------------------------ lifecycle
@@ -563,11 +565,31 @@ public final class SkyWorld {
             int maxCellZ = Math.floorDiv(plan.centerZ() + range, cs);
             for (int cx = minCellX; cx <= maxCellX; cx++) {
                 for (int cz = minCellZ; cz <= maxCellZ; cz++) {
+                    if (!islandCache.containsKey(islandKey(lower, cx, cz)) && !mayOverlap(plan, lower, cx, cz)) {
+                        continue;
+                    }
                     Island other = island(lower, cx, cz);
                     if (other != null && IslandMath.overlaps(plan, other.plan)) {
                         return true;
                     }
                 }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * False if a cell's island can't overlap {@code plan}, whichever of its spots it ends up at. Much
+     * cheaper than placing it, which needs the ground's height and, in turn, that island's neighbours.
+     */
+    private boolean mayOverlap(IslandMath.Plan plan, CompiledLayer layer, int cellX, int cellZ) {
+        IslandMath.Plan first = IslandMath.plan(seed, layer.salt, cellX, cellZ, layer.shape);
+        if (first == null) {
+            return false;
+        }
+        for (int attempt = 0; attempt < IslandMath.PLACE_ATTEMPTS; attempt++) {
+            if (IslandMath.overlaps(plan, IslandMath.moved(first, attempt, layer.def.cellSize()))) {
+                return true;
             }
         }
         return false;
@@ -586,7 +608,12 @@ public final class SkyWorld {
                 if (ox == 0 && oz >= 0) {
                     continue;
                 }
-                Placed other = placed(layer, plan.cellX() + ox, plan.cellZ() + oz);
+                int cellX = plan.cellX() + ox;
+                int cellZ = plan.cellZ() + oz;
+                if (!placedCache.containsKey(islandKey(layer, cellX, cellZ)) && !mayOverlap(plan, layer, cellX, cellZ)) {
+                    continue;
+                }
+                Placed other = placed(layer, cellX, cellZ);
                 if (other != null && IslandMath.overlaps(plan, other.plan)) {
                     return true;
                 }
@@ -667,6 +694,9 @@ public final class SkyWorld {
     /**
      * Terrain height from the overworld's own generator, so the "surface" anchor follows whatever
      * terrain mod is installed (vanilla, Tectonic, ...). Only uses noise, never loads chunks.
+     * Slow (several ms with terrain mods), and chunks generating side by side plan the same islands at
+     * the same moment, so each column is worked out by one thread while the others wait for it. That
+     * can't deadlock: the generator's height never asks for an island.
      */
     private int terrainHeight(int x, int z) {
         ServerLevel overworld = server.overworld();
@@ -679,7 +709,11 @@ public final class SkyWorld {
         }
         ChunkGenerator generator = overworld.getChunkSource().getGenerator();
         RandomState randomState = overworld.getChunkSource().randomState();
-        return generator.getBaseHeight(x, z, Heightmap.Types.WORLD_SURFACE_WG, overworld, randomState);
+        if (groundHeights.size() > CACHE_LIMIT) {
+            groundHeights.clear();
+        }
+        return groundHeights.computeIfAbsent(ChunkPos.asLong(x, z), key ->
+                generator.getBaseHeight(x, z, Heightmap.Types.WORLD_SURFACE_WG, overworld, randomState));
     }
 
     // ------------------------------------------------------------------ compiled data

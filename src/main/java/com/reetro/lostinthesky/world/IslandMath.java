@@ -342,12 +342,61 @@ public final class IslandMath {
         int x1 = (int) Math.ceil(Math.min(a.centerX() + ra, b.centerX() + rb));
         int z0 = (int) Math.floor(Math.max(a.centerZ() - ra, b.centerZ() - rb));
         int z1 = (int) Math.ceil(Math.min(a.centerZ() + ra, b.centerZ() + rb));
-        for (int x = x0; x <= x1; x += OVERLAP_STEP) {
-            for (int z = z0; z <= z1; z += OVERLAP_STEP) {
+        // Islands that overlap mostly do so in many columns, so a few far apart often settle it.
+        return shareColumn(a, b, x0, x1, z0, z1, OVERLAP_STEP * 8)
+                || shareColumn(a, b, x0, x1, z0, z1, OVERLAP_STEP);
+    }
+
+    private static boolean shareColumn(Plan a, Plan b, int x0, int x1, int z0, int z1, int step) {
+        for (int x = x0; x <= x1; x += step) {
+            for (int z = z0; z <= z1; z += step) {
                 // Heights don't change which columns an island covers, so any centre Y works here.
-                if (column(a, 0, x, z) != null && column(b, 0, x, z) != null) {
+                if (nearLobe(a, x, z) && nearLobe(b, x, z)
+                        && column(a, 0, x, z) != null && column(b, 0, x, z) != null) {
                     return true;
                 }
+            }
+        }
+        return false;
+    }
+
+    /** False if {@link #column} is null here whatever its noise says, which is far cheaper to find out. */
+    private static boolean nearLobe(Plan p, int x, int z) {
+        double dx = x - p.centerX();
+        double dz = z - p.centerZ();
+        double r = p.radius();
+        if (dx * dx + dz * dz >= r * r * (1.0 + EDGE_WOBBLE) * (1.0 + EDGE_WOBBLE)) {
+            return false;
+        }
+        Shape s = p.shape();
+        double cos = Math.cos(s.angle());
+        double sin = Math.sin(s.angle());
+        return nearLobe(s, (dx * cos + dz * sin) / r, (dz * cos - dx * sin) / s.aspect() / r);
+    }
+
+    private static boolean nearLobe(Shape s, double u, double v) {
+        for (double[] lobe : s.lobes()) {
+            double lu = u - lobe[0];
+            double lv = v - lobe[1];
+            if (Math.sqrt(lu * lu + lv * lv) / lobe[2] < 1.0 + EDGE_WOBBLE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** False if the outline's noise cuts away every lobe here, as the side wall does in {@link #column}. */
+    private static boolean insideWall(Shape s, double r, double u, double v, double effective) {
+        for (double[] lobe : s.lobes()) {
+            double lu = u - lobe[0];
+            double lv = v - lobe[1];
+            double dist = Math.sqrt(lu * lu + lv * lv) / lobe[2];
+            if (dist >= 1.0 + EDGE_WOBBLE) {
+                continue;
+            }
+            double lobeBlocks = r * lobe[2] * effective;
+            if (!((1.0 - dist / effective) * lobeBlocks < -(s.carve() * lobeBlocks * 0.3))) {
+                return true;
             }
         }
         return false;
@@ -897,6 +946,10 @@ public final class IslandMath {
         double u = (dx * cos + dz * sin) / r;
         double v = (dz * cos - dx * sin) / s.aspect() / r;
 
+        if (!nearLobe(s, u, v)) {
+            return null;
+        }
+
         // 2D noise shared by every lobe.
         double scale = Math.max(10.0, r * s.outlineScale());
         double wx = x / scale + s.warp() * cubic(seed + 31, x / scale, z / scale);
@@ -904,6 +957,9 @@ public final class IslandMath {
         // Outline: bays bite in up to the island's own `inward`; bulges go out up to EDGE_WOBBLE.
         double edge = cubicFbm(seed, wx, wz, s.octaves());
         double effective = 1.0 + (edge > 0 ? EDGE_WOBBLE : s.inward()) * edge;
+        if (!insideWall(s, r, u, v, effective)) {
+            return null;
+        }
         double hillScale = scale * s.hillScale();
         double hills = cubicFbm(seed + 7, x / hillScale, z / hillScale, 3);
         double lumps = cubicFbm(seed + 13, x / (scale * 0.4), z / (scale * 0.4), 3);

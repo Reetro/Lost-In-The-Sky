@@ -36,6 +36,12 @@ public final class CloudLayerClient {
                 && LowSky.under(clouds, mc.gameRenderer.getMainCamera().getPosition().y);
     }
 
+    /** How far the view has to reach for the cloud layers (blocks), 0 without any here. */
+    public static float viewDistance() {
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        return !clouds.isEmpty() && mc.level != null && mc.level.effects() instanceof SkyEffects ? FarClouds.VIEW : 0.0f;
+    }
+
     public static List<CloudLayerPayload.Cloud> clouds() {
         return clouds;
     }
@@ -63,6 +69,7 @@ public final class CloudLayerClient {
         net.minecraft.world.phys.Vec3 cam = event.getCamera().getPosition();
         if (stage == net.neoforged.neoforge.client.event.RenderLevelStageEvent.Stage.AFTER_SKY) {
             HazeLayer.renderSheet(clouds, cam.y, event.getModelViewMatrix(), event.getProjectionMatrix());
+            FarClouds.render(clouds, cam.x, cam.y, cam.z, event.getModelViewMatrix(), event.getProjectionMatrix());
             net.minecraft.client.multiplayer.ClientLevel level = net.minecraft.client.Minecraft.getInstance().level;
             if (level != null && LowSky.under(clouds, cam.y)) {
                 LowSky.render(level, clouds, cam.y, event.getPartialTick().getGameTimeDeltaPartialTick(false),
@@ -98,9 +105,10 @@ public final class CloudLayerClient {
                 continue;
             }
             float shade = (float) (0.75 + 0.25 * Math.clamp((y - cloud.base()) / cloud.thickness(), 0.0, 1.0));
-            float r = (cloud.color() >> 16 & 0xFF) / 255.0f * shade;
-            float g = (cloud.color() >> 8 & 0xFF) / 255.0f * shade;
-            float b = (cloud.color() & 0xFF) / 255.0f * shade;
+            float[] own = HazeLayer.dimmed(cloud.color());
+            float r = own[0] * shade;
+            float g = own[1] * shade;
+            float b = own[2] * shade;
             event.setRed(event.getRed() + (r - event.getRed()) * in);
             event.setGreen(event.getGreen() + (g - event.getGreen()) * in);
             event.setBlue(event.getBlue() + (b - event.getBlue()) * in);

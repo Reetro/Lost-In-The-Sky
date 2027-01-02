@@ -15,7 +15,8 @@ import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL11;
 
 /**
- * The cloud layers as a thick blocky haze, in two parts.
+ * The cloud layers as a thick blocky haze, in three parts: the two here, and {@link FarClouds}, which carries the blocks
+ * on past the deck.
  * <p>
  * The deck: {@link #SUB} see-through slabs of cloud blocks stacked through the layer, {@link #CELL} blocks square, each
  * with its own tops and undersides stepped up and down in blobs (smooth noise in 4-block steps) and a few gaps, lit like
@@ -34,7 +35,7 @@ import org.lwjgl.opengl.GL11;
  * the cloud setting is: it's part of the world.
  */
 final class HazeLayer {
-    private static final int CELL = 16;
+    static final int CELL = 16;
     /**
      * Slabs through the layer and how much each hides, bottom first: the bottom one is solid all across (no gaps), so
      * nothing is seen straight through; through both, 1 - (1 - 0.85)(1 - 0.6) is about 0.94, at a gap in the top
@@ -48,21 +49,22 @@ final class HazeLayer {
     private static final int STEP = 4;
     /** Bump blobs are about this many cells across. */
     private static final double BLOB = 5.0;
-    private static final float TOP = 1.0f;
-    private static final float BOTTOM = 0.95f;
-    private static final float SIDE_X = 0.98f;
-    private static final float SIDE_Z = 0.96f;
+    static final float TOP = 1.0f;
+    static final float BOTTOM = 0.95f;
+    static final float SIDE_X = 0.98f;
+    static final float SIDE_Z = 0.96f;
     /** How much of the layer's own colour, against the sky's haze. */
     private static final float OWN_COLOR = 0.5f;
     private static final double MAX_DECK_REACH = 1536.0;
-    private static final float SHEET_REACH = 4096.0f;
-    private static final int SHEET_TILES = 64;
+    private static final float SHEET_REACH = 12288.0f;
+    private static final int SHEET_TILES = 96;
     /**
      * The sheet fades out between these distances (blocks, along the ground), so far off it's the sky's own fog colour,
-     * which far terrain fades into too: something faded far away doesn't stand out against it.
+     * which far terrain fades into too: something faded far away doesn't stand out against it. {@link FarClouds}, the
+     * blocks beyond the deck, fade into the sheet before that.
      */
-    private static final float SHEET_FADE_FROM = 600.0f;
-    private static final float SHEET_FADE_TO = 3000.0f;
+    private static final float SHEET_FADE_FROM = 2000.0f;
+    private static final float SHEET_FADE_TO = 10000.0f;
 
     private static final VertexBuffer[] deck = new VertexBuffer[SUB];
     private static long deckKey = Long.MIN_VALUE;
@@ -163,9 +165,12 @@ final class HazeLayer {
         RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
     }
 
-    /** How far out (blocks, along the ground) a layer's deck reaches: as far as the view does at its height. */
+    /**
+     * How far out (blocks, along the ground) a layer's deck reaches: as far as Minecraft's own view does at its height
+     * (four times the render distance, not {@code getDepthFar}, which is raised for {@link FarClouds}).
+     */
     static double deckReach(CloudLayerPayload.Cloud cloud, double camY) {
-        double far = Minecraft.getInstance().gameRenderer.getDepthFar() * 0.95;
+        double far = Minecraft.getInstance().gameRenderer.getRenderDistance() * 4.0 * 0.95;
         double nearest = Math.max(0.0, Math.max(cloud.base() - camY, camY - cloud.base() - cloud.thickness()));
         // In 64-block steps so it isn't rebuilt every frame.
         double reach = Math.min(MAX_DECK_REACH, Math.sqrt(Math.max(0.0, far * far - nearest * nearest)));
@@ -173,6 +178,7 @@ final class HazeLayer {
     }
 
     static void reset() {
+        FarClouds.reset();
         for (int k = 0; k < SUB; k++) {
             if (deck[k] != null) {
                 deck[k].close();
@@ -188,31 +194,30 @@ final class HazeLayer {
         deckFor = null;
     }
 
-    private static void tint(List<CloudLayerPayload.Cloud> clouds) {
+    /** The blocks' colour: the sky's haze with some of the layer's own, which dims with the sky like the sheet's. */
+    static void tint(List<CloudLayerPayload.Cloud> clouds) {
         float[] fog = RenderSystem.getShaderFogColor();
-        int color = clouds.get(0).color();
-        RenderSystem.setShaderColor(mix(fog[0], (color >> 16 & 0xFF) / 255.0f), mix(fog[1], (color >> 8 & 0xFF) / 255.0f),
-                mix(fog[2], (color & 0xFF) / 255.0f), 1.0f);
+        float[] own = dimmed(clouds.get(0).color());
+        RenderSystem.setShaderColor(mix(fog[0], own[0]), mix(fog[1], own[1]), mix(fog[2], own[2]), 1.0f);
     }
 
-    /**
-     * The sheet's colour: the layer's colour far away as it is, dimmed with the sky as Minecraft's clouds are (night,
-     * rain), so the colour set is the colour seen.
-     */
+    /** The sheet's colour: the layer's colour far away, so the colour set is the colour seen. */
     private static void farTint(List<CloudLayerPayload.Cloud> clouds) {
-        int color = clouds.get(0).farColor();
+        float[] far = dimmed(clouds.get(0).farColor());
+        RenderSystem.setShaderColor(far[0], far[1], far[2], 1.0f);
+    }
+
+    /** A cloud colour as it looks now: dimmed as Minecraft dims its clouds (dark at night, grey in rain). */
+    static float[] dimmed(int color) {
+        float[] rgb = {(color >> 16 & 0xFF) / 255.0f, (color >> 8 & 0xFF) / 255.0f, (color & 0xFF) / 255.0f};
         Minecraft mc = Minecraft.getInstance();
-        float r = 1.0f;
-        float g = 1.0f;
-        float b = 1.0f;
         if (mc.level != null) {
             net.minecraft.world.phys.Vec3 sky = mc.level.getCloudColor(mc.getTimer().getGameTimeDeltaPartialTick(false));
-            r = (float) sky.x;
-            g = (float) sky.y;
-            b = (float) sky.z;
+            rgb[0] *= (float) sky.x;
+            rgb[1] *= (float) sky.y;
+            rgb[2] *= (float) sky.z;
         }
-        RenderSystem.setShaderColor((color >> 16 & 0xFF) / 255.0f * r, (color >> 8 & 0xFF) / 255.0f * g,
-                (color & 0xFF) / 255.0f * b, 1.0f);
+        return rgb;
     }
 
     private static float mix(float sky, float own) {
@@ -321,6 +326,22 @@ final class HazeLayer {
         }
     }
 
+    /** A layer's underside at a cell: its bottom slab's. */
+    static float layerBottom(CloudLayerPayload.Cloud cloud, int cx, int cz) {
+        return new Slab(cloud, 0).bottom(cx, cz);
+    }
+
+    /** A layer's top at a cell: its highest slab's that isn't a gap there. */
+    static float layerTop(CloudLayerPayload.Cloud cloud, int cx, int cz) {
+        for (int k = SUB - 1; k > 0; k--) {
+            Slab slab = new Slab(cloud, k);
+            if (slab.solid(cx, cz)) {
+                return slab.top(cx, cz);
+            }
+        }
+        return new Slab(cloud, 0).top(cx, cz);
+    }
+
     /** One slab of a layer: its share of the thickness, bumped, with gaps; each slab its own noise. */
     private record Slab(CloudLayerPayload.Cloud cloud, int index) {
         float floor() {
@@ -346,7 +367,7 @@ final class HazeLayer {
         }
     }
 
-    private static void quad(BufferBuilder out, float x0, float y0, float z0, float x1, float y1, float z1, float x2,
+    static void quad(BufferBuilder out, float x0, float y0, float z0, float x1, float y1, float z1, float x2,
                              float y2, float z2, float x3, float y3, float z3, float shade, float alpha) {
         out.addVertex(x0, y0, z0).setColor(shade, shade, shade, alpha);
         out.addVertex(x1, y1, z1).setColor(shade, shade, shade, alpha);
